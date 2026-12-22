@@ -5,6 +5,7 @@ use crate::app::state::{ResponseSubTab, ToastKind};
 use crate::app::AppController;
 use crate::core::import_export::curl::generate_curl;
 use crate::core::response::{format_size, ApiResponse, ResponseContentKind};
+use crate::ui::branding;
 use crate::ui::icons::{self, Icon};
 use crate::ui::syntax::highlight_json_job;
 use crate::ui::theme::ThemePalette;
@@ -567,9 +568,19 @@ pub fn render_response_panel(ui: &mut Ui, app: &mut AppController, palette: Them
         }
     } else {
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.30);
-            icons::inline(ui, Icon::Globe, 32.0, palette.text_muted);
-            ui.add_space(10.0);
+            ui.add_space((ui.available_height() * 0.24).max(16.0));
+            egui::Frame::NONE
+                .fill(Color32::WHITE)
+                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Image::from_uri(branding::LOGO_URI)
+                            .fit_to_exact_size(vec2(180.0, 120.0)),
+                    );
+                });
+            ui.add_space(12.0);
             ui.label(
                 RichText::new("Ready to send")
                     .size(14.0)

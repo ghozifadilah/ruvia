@@ -71,6 +71,16 @@ impl Repository {
     // Settings
     // -------------------------------------------------------------------------
 
+    pub fn has_saved_settings(&self) -> Result<bool, AppError> {
+        let conn = self.lock()?;
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(1) FROM settings WHERE key = ?1",
+            params![SETTINGS_KEY],
+            |r| r.get(0),
+        )?;
+        Ok(exists > 0)
+    }
+
     pub fn load_settings(&self) -> Result<AppSettings, AppError> {
         let conn = self.lock()?;
         let raw: Option<String> = conn

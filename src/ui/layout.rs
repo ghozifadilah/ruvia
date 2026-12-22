@@ -578,6 +578,7 @@ pub fn render_app(ctx: &egui::Context, app: &mut AppController) {
     modals::render_runner_modal(ctx, app, palette);
     modals::render_snippet_modal(ctx, app, palette);
     modals::render_about_modal(ctx, app, palette);
+    modals::render_whats_new_modal(ctx, app, palette);
     modals::render_move_dialog(ctx, app, palette);
     modals::render_move_collection_dialog(ctx, app, palette);
     modals::render_unsaved_close_dialog(ctx, app, palette);

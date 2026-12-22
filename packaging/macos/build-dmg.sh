@@ -11,7 +11,7 @@ WORK_DIR="${DIST_DIR}/macos-stage-${VERSION}"
 APP_DIR="${WORK_DIR}/Ruvia.app"
 DMG_STAGE="${WORK_DIR}/dmg"
 ICONSET_DIR="${WORK_DIR}/Ruvia.iconset"
-ICON_SRC="${REPO_ROOT}/assets/Emblem Chibi Gadis Ceria Berpita.png"
+ICON_SRC="${REPO_ROOT}/assets/ruvia-emblem.png"
 
 mkdir -p "${DIST_DIR}"
 rm -rf "${WORK_DIR}"

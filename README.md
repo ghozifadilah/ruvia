@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/Logo%20Monokrom%20Maskot%20Ruvia%20Berkode.png" alt="Ruvia — API Development Workspace" width="380" />
+  <img src="assets/ilstration.jpeg" alt="Ruvia — API Development Workspace" width="380" />
 </p>
 
 <h1 align="center">Ruvia</h1>

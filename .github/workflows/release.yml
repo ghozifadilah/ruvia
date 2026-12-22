@@ -100,7 +100,7 @@ jobs:
           STAGE="dist/ruvia-${VER}-linux-x64"
           mkdir -p "$STAGE"
           cp target/release/ruvia target/release/ruvia-mcp README.md packaging/linux/ruvia.desktop "$STAGE/"
-          cp "assets/Emblem Chibi Gadis Ceria Berpita.png" "$STAGE/ruvia.png"
+          cp "assets/ruvia-emblem.png" "$STAGE/ruvia.png"
           tar -C dist -czf "dist/Ruvia-${VER}-linux-x64.tar.gz" "ruvia-${VER}-linux-x64"
 
       - name: Upload Linux artifacts

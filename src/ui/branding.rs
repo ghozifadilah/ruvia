@@ -2,16 +2,16 @@
 
 use egui::IconData;
 
-/// Square transparent circular mascot emblem (1254x1254 RGBA PNG).
-pub const EMBLEM_PNG: &[u8] = include_bytes!("../../assets/Emblem Chibi Gadis Ceria Berpita.png");
+/// Square transparent circular mascot emblem derived from `assets/ilstration.jpeg` (512x512 RGBA PNG).
+pub const EMBLEM_PNG: &[u8] = include_bytes!("../../assets/ruvia-emblem.png");
 
-/// Full monochrome Ruvia mascot + wordmark logo (1536x1024 RGB PNG).
-pub const LOGO_PNG: &[u8] = include_bytes!("../../assets/Logo Monokrom Maskot Ruvia Berkode.png");
+/// Full monochrome Ruvia mascot + wordmark illustration (2496x1664 RGB JPEG).
+pub const LOGO_PNG: &[u8] = include_bytes!("../../assets/ilstration.jpeg");
 
 pub const EMBLEM_URI: &str = "bytes://ruvia_emblem.png";
-pub const LOGO_URI: &str = "bytes://ruvia_logo.png";
+pub const LOGO_URI: &str = "bytes://ruvia_logo.jpg";
 
-/// Register embedded Ruvia PNG assets with the egui image loader context.
+/// Register embedded Ruvia image assets with the egui image loader context.
 pub fn register_assets(ctx: &egui::Context) {
     ctx.include_bytes(EMBLEM_URI, EMBLEM_PNG);
     ctx.include_bytes(LOGO_URI, LOGO_PNG);

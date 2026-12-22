@@ -64,6 +64,8 @@ pub struct AppController {
     pub move_collection_dialog: Option<MoveCollectionDialogState>,
     pub pending_tab_close: Option<PendingTabClose>,
     pub about_modal_open: bool,
+    pub whats_new_modal_open: bool,
+    pub whats_new_previous_version: Option<String>,
     pub last_undo: Option<UndoAction>,
     pub sidebar_expand_all_cmd: Option<bool>,
     pub scroll_active_tab: bool,
@@ -90,6 +92,7 @@ pub struct AppController {
     pub update_status: UpdateStatus,
     pub update_cancel_tx: Option<oneshot::Sender<()>>,
     pub update_release_url: String,
+    pub update_notes_preview: String,
 }
 
 impl AppController {
@@ -103,7 +106,21 @@ impl AppController {
         let (event_tx, event_rx) = mpsc::channel();
         let repo = db.repo();
 
-        let settings = repo.load_settings().unwrap_or_default();
+        let has_saved_settings = repo.has_saved_settings().unwrap_or(false);
+        let mut settings = repo.load_settings().unwrap_or_default();
+        let whats_new_modal_open = should_show_whats_new(
+            has_saved_settings,
+            settings.last_seen_version.as_deref(),
+            crate::config::APP_VERSION,
+        );
+        let whats_new_previous_version = if whats_new_modal_open {
+            settings.last_seen_version.clone()
+        } else {
+            None
+        };
+        if !has_saved_settings {
+            settings.last_seen_version = Some(crate::config::APP_VERSION.to_string());
+        }
         let _ = repo.prune_history(settings.history_retention_days);
 
         let workspaces = repo.list_workspaces().map_err(|e| e.user_message())?;
@@ -159,6 +176,8 @@ impl AppController {
             move_collection_dialog: None,
             pending_tab_close: None,
             about_modal_open: false,
+            whats_new_modal_open,
+            whats_new_previous_version,
             last_undo: None,
             sidebar_expand_all_cmd: None,
             scroll_active_tab: false,
@@ -182,6 +201,7 @@ impl AppController {
             update_status: UpdateStatus::Idle,
             update_cancel_tx: None,
             update_release_url: String::new(),
+            update_notes_preview: String::new(),
         })
     }
 
@@ -332,6 +352,7 @@ impl AppController {
             asset_size,
             checksums_url: Some(checksums_url),
             release_url,
+            notes_preview,
             ..
         }) = self.update_status.clone()
         else {
@@ -345,6 +366,7 @@ impl AppController {
         let (cancel_tx, cancel_rx) = oneshot::channel();
         self.update_cancel_tx = Some(cancel_tx);
         self.update_release_url = release_url;
+        self.update_notes_preview = notes_preview;
         self.update_status = UpdateStatus::Downloading {
             version: latest_version.clone(),
             downloaded_bytes: 0,
@@ -394,6 +416,10 @@ impl AppController {
         };
         match crate::network::updater::apply_downloaded_update(&update) {
             Ok(()) => {
+                self.settings.last_seen_version = Some(crate::config::APP_VERSION.to_string());
+                self.settings.pending_whats_new_notes = (!self.update_notes_preview.is_empty())
+                    .then(|| self.update_notes_preview.clone());
+                self.persist_settings();
                 self.toast(
                     format!("Installing Ruvia v{} and restarting...", update.version),
                     ToastKind::Info,
@@ -406,6 +432,13 @@ impl AppController {
                 self.toast(msg, ToastKind::Error);
             }
         }
+    }
+
+    pub fn dismiss_whats_new(&mut self) {
+        self.whats_new_modal_open = false;
+        self.settings.last_seen_version = Some(crate::config::APP_VERSION.to_string());
+        self.settings.pending_whats_new_notes = None;
+        self.persist_settings();
     }
 
     pub fn switch_workspace(&mut self, workspace_id: String) {
@@ -2177,6 +2210,22 @@ impl AppController {
         self.palette.mode = mode;
         self.palette.selected_index = 0;
         self.palette.just_opened = true;
+    }
+}
+
+/// Returns `true` only when an existing installation upgraded from an older version (or a
+/// legacy saved database without `last_seen_version` yet). Brand-new installs stay quiet.
+pub fn should_show_whats_new(
+    has_saved_settings: bool,
+    last_seen_version: Option<&str>,
+    current_version: &str,
+) -> bool {
+    if !has_saved_settings {
+        return false;
+    }
+    match last_seen_version.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(prev) => crate::network::updater::is_newer_version(prev, current_version),
     }
 }
 

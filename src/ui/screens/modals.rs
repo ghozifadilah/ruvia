@@ -4,7 +4,7 @@ use crate::app::state::{
     ConfirmDeleteTarget, PaletteMode, SettingsTab, SnippetLang, ToastKind, UpdateStatus,
 };
 use crate::app::AppController;
-use crate::config::{APP_NAME, APP_REPOSITORY_URL, APP_TAGLINE, APP_VERSION};
+use crate::config::{APP_NAME, APP_REPOSITORY_URL, APP_TAGLINE, APP_VERSION, WHATS_NEW_HIGHLIGHTS};
 use crate::core::collection::{DropTarget, MoveItem};
 use crate::core::environment::{Environment, Variable};
 use crate::core::import_export::curl::{
@@ -522,6 +522,7 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
         ("settings", "Open Settings", "Ctrl+,"),
         ("mcp_settings", "MCP Integration Settings", ""),
         ("check_updates", "Check for Updates", ""),
+        ("whats_new", "What's New", ""),
         ("about", "About Ruvia", ""),
         ("code", "Generate Code Snippet (cURL/Rust/JS/Python)", ""),
     ];
@@ -888,6 +889,9 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
             "check_updates" => {
                 app.about_modal_open = true;
                 app.check_for_updates(ctx);
+            }
+            "whats_new" => {
+                app.whats_new_modal_open = true;
             }
             "about" => app.about_modal_open = true,
             "code" => app.snippet_modal.open = true,
@@ -1334,6 +1338,7 @@ pub fn render_about_contents(
     let mut trigger_cancel = false;
     let mut trigger_install = false;
     let mut reset_idle = false;
+    let mut open_whats_new = false;
     let has_dirty_tabs = app.tabs.iter().any(|t| t.is_dirty());
 
     ui.vertical_centered(|ui| {
@@ -1389,18 +1394,35 @@ pub fn render_about_contents(
         } else {
             "Check for Updates"
         };
-        if ui
-            .add_enabled(
-                !is_checking && !is_downloading,
-                egui::Button::new(RichText::new(btn_label).size(11.5).color(palette.accent_fg))
-                    .fill(palette.accent)
-                    .stroke(Stroke::NONE),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            trigger_check = true;
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !is_checking && !is_downloading,
+                    egui::Button::new(RichText::new(btn_label).size(11.5).color(palette.accent_fg))
+                        .fill(palette.accent)
+                        .stroke(Stroke::NONE),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                trigger_check = true;
+            }
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("What's New")
+                            .size(11.5)
+                            .color(palette.text_primary),
+                    )
+                    .fill(palette.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, palette.border_subtle)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                open_whats_new = true;
+            }
+        });
 
         match &app.update_status {
             UpdateStatus::Idle | UpdateStatus::Checking => {}
@@ -1639,6 +1661,152 @@ pub fn render_about_contents(
     }
     if reset_idle {
         app.update_status = UpdateStatus::Idle;
+    }
+    if open_whats_new {
+        app.whats_new_modal_open = true;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Post-Update "What's New" Dialog
+// -----------------------------------------------------------------------------
+
+pub fn render_whats_new_modal(ctx: &egui::Context, app: &mut AppController, palette: ThemePalette) {
+    if !app.whats_new_modal_open {
+        return;
+    }
+    let mut open = app.whats_new_modal_open;
+    let mut dismiss = false;
+    let prev_ver = app.whats_new_previous_version.clone();
+    let release_notes = app.settings.pending_whats_new_notes.clone();
+
+    egui::Window::new(format!("What's New in {APP_NAME} v{APP_VERSION}"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(480.0)
+        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                egui::Frame::NONE
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Image::from_uri(branding::LOGO_URI)
+                                .fit_to_exact_size(vec2(240.0, 160.0)),
+                        );
+                    });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("{APP_NAME} v{APP_VERSION}"))
+                        .size(16.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                if let Some(prev) = prev_ver.as_deref() {
+                    ui.add_space(2.0);
+                    egui::Frame::NONE
+                        .fill(palette.accent_soft)
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("Updated from v{prev}"))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(palette.accent),
+                            );
+                        });
+                }
+            });
+
+            if let Some(notes) = release_notes.as_deref().filter(|s| !s.trim().is_empty()) {
+                ui.add_space(8.0);
+                egui::Frame::NONE
+                    .fill(palette.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Release Notes")
+                                .size(11.0)
+                                .strong()
+                                .color(palette.text_muted),
+                        );
+                        ui.label(
+                            RichText::new(notes)
+                                .size(11.5)
+                                .color(palette.text_secondary),
+                        );
+                    });
+            }
+
+            ui.add_space(10.0);
+            egui::ScrollArea::vertical()
+                .id_salt("whats_new_highlights_scroll")
+                .max_height(210.0)
+                .show(ui, |ui| {
+                    for (title, desc) in WHATS_NEW_HIGHLIGHTS {
+                        ui.horizontal_top(|ui| {
+                            ui.label(RichText::new("•").strong().color(palette.accent));
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(*title)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(palette.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new(*desc)
+                                        .size(11.0)
+                                        .color(palette.text_secondary),
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                dismiss = true;
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.hyperlink_to(
+                    RichText::new("View Release on GitHub")
+                        .size(11.5)
+                        .color(palette.info),
+                    format!("{APP_REPOSITORY_URL}/releases/tag/v{APP_VERSION}"),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Got it")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.accent_fg),
+                            )
+                            .fill(palette.accent)
+                            .stroke(Stroke::NONE),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        dismiss = true;
+                    }
+                });
+            });
+        });
+
+    if dismiss || !open {
+        app.dismiss_whats_new();
     }
 }
 

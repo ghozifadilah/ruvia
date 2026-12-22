@@ -11,6 +11,34 @@ pub const APP_REPOSITORY_URL: &str = "https://github.com/ghozifadilah/ruvia";
 pub const GITHUB_LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/ghozifadilah/ruvia/releases/latest";
 
+/// Highlights displayed inside the post-update "What's New" dialog.
+pub const WHATS_NEW_HIGHLIGHTS: &[(&str, &str)] = &[
+    (
+        "New Ruvia Mascot Illustration",
+        "Refreshed branding illustration, window icon, and empty-state artwork.",
+    ),
+    (
+        "Post-Update What's New Dialog",
+        "Shows release highlights automatically once after updating, and anytime from About or Ctrl+K.",
+    ),
+    (
+        "In-App Self-Updater",
+        "Download, verify SHA-256 against SHA256SUMS.txt, and install & restart in one click.",
+    ),
+    (
+        "Body Draft Preservation",
+        "Switching between JSON, Form, Multipart, HTML, XML, Text, and Binary never discards edits.",
+    ),
+    (
+        "Tab Close & Draggable Splitters",
+        "Fixed tab close button hit-testing and replaced fixed side panels with freely draggable clipped splitters.",
+    ),
+    (
+        "Local STDIO MCP Server (23 Tools)",
+        "Full folder manipulation (`create_folder`, `update_folder`, `move_folder`, `delete_folder`) with granular permissions and secret redaction.",
+    ),
+];
+
 /// Legacy identity constants kept solely for backward-compatible data migration.
 pub const LEGACY_APP_NAME: &str = "RustAPI Studio";
 pub const LEGACY_APP_ORGANIZATION: &str = "rustapi";

@@ -140,8 +140,13 @@ pub struct AppSettings {
     pub proxy: ProxySettings,
     #[serde(default)]
     pub mcp: McpSettings,
+    #[serde(default)]
     pub active_workspace_id: Option<String>,
     pub active_environment_id: Option<String>,
+    #[serde(default)]
+    pub last_seen_version: Option<String>,
+    #[serde(default)]
+    pub pending_whats_new_notes: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -163,6 +168,8 @@ impl Default for AppSettings {
             mcp: McpSettings::default(),
             active_workspace_id: None,
             active_environment_id: None,
+            last_seen_version: None,
+            pending_whats_new_notes: None,
         }
     }
 }

@@ -130,3 +130,60 @@ fn layout_split_and_sidebar_clamping_rules() {
     let (nan_l, nan_r) = compute_split_sizes(1000.0, f32::NAN, 200.0, SPLITTER_SIZE);
     assert!((nan_l - nan_r).abs() < 0.01);
 }
+
+#[test]
+fn whats_new_dialog_triggers_only_after_upgrade_and_persists_dismissal() {
+    use ruvia::app::{should_show_whats_new, AppController};
+    use ruvia::config::APP_VERSION;
+
+    // Pure predicate checks.
+    assert!(!should_show_whats_new(false, None, APP_VERSION));
+    assert!(should_show_whats_new(true, None, APP_VERSION));
+    assert!(should_show_whats_new(true, Some("0.1.0"), APP_VERSION));
+    assert!(!should_show_whats_new(true, Some(APP_VERSION), APP_VERSION));
+    assert!(!should_show_whats_new(true, Some("99.0.0"), APP_VERSION));
+
+    // Brand-new DB stays quiet (no popup).
+    let fresh_db = Database::open_in_memory().unwrap();
+    let fresh_app = AppController::with_database(fresh_db).unwrap();
+    assert!(!fresh_app.whats_new_modal_open);
+    assert_eq!(
+        fresh_app.settings.last_seen_version.as_deref(),
+        Some(APP_VERSION)
+    );
+    drop(fresh_app);
+
+    // Existing DB saved with an older version triggers What's New once, then stays dismissed.
+    let dir = TempDir::new().unwrap();
+    let db = Database::open_in_dir(dir.path()).unwrap();
+    let old_settings = ruvia::settings::AppSettings {
+        last_seen_version: Some("0.1.0".to_string()),
+        pending_whats_new_notes: Some("Added awesome improvements!".to_string()),
+        ..Default::default()
+    };
+    db.repo().save_settings(&old_settings).unwrap();
+
+    let mut upgraded_app = AppController::with_database(db.clone()).unwrap();
+    assert!(upgraded_app.whats_new_modal_open);
+    assert_eq!(
+        upgraded_app.whats_new_previous_version.as_deref(),
+        Some("0.1.0")
+    );
+    assert_eq!(
+        upgraded_app.settings.pending_whats_new_notes.as_deref(),
+        Some("Added awesome improvements!")
+    );
+
+    upgraded_app.dismiss_whats_new();
+    assert!(!upgraded_app.whats_new_modal_open);
+    assert!(upgraded_app.settings.pending_whats_new_notes.is_none());
+    drop(upgraded_app);
+
+    // Reopening after dismissal does not show the dialog again.
+    let reopened = AppController::with_database(db).unwrap();
+    assert!(!reopened.whats_new_modal_open);
+    assert_eq!(
+        reopened.settings.last_seen_version.as_deref(),
+        Some(APP_VERSION)
+    );
+}
