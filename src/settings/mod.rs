@@ -112,11 +112,23 @@ impl Default for McpSettings {
     }
 }
 
+fn default_sidebar_width() -> f32 {
+    270.0
+}
+
+fn default_split_ratio() -> f32 {
+    0.50
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub theme: ThemeMode,
     pub split_orientation: SplitOrientation,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default = "default_split_ratio")]
+    pub split_ratio: f32,
     pub default_timeout_ms: u64,
     pub follow_redirects: bool,
     pub max_redirects: usize,
@@ -137,6 +149,8 @@ impl Default for AppSettings {
         Self {
             theme: ThemeMode::Dark,
             split_orientation: SplitOrientation::Horizontal,
+            sidebar_width: default_sidebar_width(),
+            split_ratio: default_split_ratio(),
             default_timeout_ms: DEFAULT_TIMEOUT_MS,
             follow_redirects: true,
             max_redirects: DEFAULT_MAX_REDIRECTS,

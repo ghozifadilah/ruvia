@@ -96,3 +96,37 @@ fn dark_and_light_row_states_meet_wcag_contrast_and_distinctness() {
         }
     }
 }
+
+#[test]
+fn layout_split_and_sidebar_clamping_rules() {
+    use ruvia::ui::layout::{clamp_sidebar_width, compute_split_sizes, SPLITTER_SIZE};
+
+    // Sidebar stays freely draggable across normal & maximized windows without exceeding safe bounds.
+    assert_eq!(clamp_sidebar_width(1360.0, 270.0), 270.0);
+    assert_eq!(clamp_sidebar_width(1360.0, 100.0), 180.0);
+    assert_eq!(clamp_sidebar_width(1920.0, 620.0), 620.0);
+    assert_eq!(clamp_sidebar_width(1920.0, 1400.0), 864.0);
+    assert_eq!(clamp_sidebar_width(1360.0, f32::NAN), 270.0);
+
+    // 50/50 split scales proportionally on 1360px and 1920px windows without crushing either pane.
+    let (l1, r1) = compute_split_sizes(1060.0, 0.50, 200.0, SPLITTER_SIZE);
+    assert!((l1 - r1).abs() < 0.01);
+    assert!((l1 + r1 + SPLITTER_SIZE - 1060.0).abs() < 0.01);
+
+    let (l2, r2) = compute_split_sizes(1620.0, 0.50, 200.0, SPLITTER_SIZE);
+    assert!((l2 - r2).abs() < 0.01);
+    assert!(l2 > 750.0 && r2 > 750.0);
+
+    // Extreme drag ratios clamp strictly to min_pane on both sides.
+    let (min_l, max_r) = compute_split_sizes(1000.0, 0.01, 200.0, SPLITTER_SIZE);
+    assert_eq!(min_l, 200.0);
+    assert_eq!(max_r, 1000.0 - SPLITTER_SIZE - 200.0);
+
+    let (max_l, min_r) = compute_split_sizes(1000.0, 0.99, 200.0, SPLITTER_SIZE);
+    assert_eq!(min_r, 200.0);
+    assert_eq!(max_l, 1000.0 - SPLITTER_SIZE - 200.0);
+
+    // NaN ratio safely defaults to 50/50.
+    let (nan_l, nan_r) = compute_split_sizes(1000.0, f32::NAN, 200.0, SPLITTER_SIZE);
+    assert!((nan_l - nan_r).abs() < 0.01);
+}

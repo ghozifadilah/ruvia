@@ -87,24 +87,24 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut AppController, palette: ThemePalett
     // Search input + Favorites filter + quick add button
     ui.horizontal(|ui| {
         let extra_w = if app.sidebar_section == SidebarSection::Collections {
-            60.0
+            72.0
         } else {
-            32.0
+            36.0
         };
-        let search_w = (ui.available_width() - extra_w).max(60.0);
+        let search_w = (ui.available_width() - extra_w).max(52.0);
         egui::Frame::NONE
             .fill(palette.bg_surface)
             .stroke(Stroke::new(1.0_f32, palette.border_subtle))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
-                ui.set_width((search_w - 16.0).max(40.0));
+                ui.set_width((search_w - 16.0).max(36.0));
                 ui.horizontal(|ui| {
                     icons::inline(ui, Icon::Search, 13.0, palette.text_muted);
                     let edit = egui::TextEdit::singleline(&mut app.sidebar_search)
                         .frame(false)
                         .hint_text("Filter...")
-                        .desired_width(ui.available_width() - 18.0);
+                        .desired_width((ui.available_width() - 22.0).max(32.0));
                     ui.add(edit);
                     if !app.sidebar_search.is_empty()
                         && icons::button(

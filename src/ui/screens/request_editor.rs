@@ -85,8 +85,8 @@ pub fn render_request_editor(ui: &mut Ui, app: &mut AppController, palette: Them
                     });
 
                 // URL input (borderless inside the unified bar)
-                let btn_reserve = 200.0;
-                let url_w = (ui.available_width() - btn_reserve).max(120.0);
+                let btn_reserve = 210.0;
+                let url_w = (ui.available_width() - btn_reserve).max(80.0);
                 let url_edit = egui::TextEdit::singleline(&mut tab.request.url)
                     .frame(false)
                     .font(egui::TextStyle::Monospace)
@@ -275,7 +275,7 @@ pub fn render_request_editor(ui: &mut Ui, app: &mut AppController, palette: Them
     let body_dot = !tab.request.body.is_empty();
     let auth_dot = !matches!(tab.request.auth, AuthConfig::None);
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let tabs = [
             (
@@ -375,10 +375,11 @@ fn render_kv_editor(
     palette: ThemePalette,
 ) {
     let mut remove_idx = None;
-    let total_w = ui.available_width();
-    let key_w = (total_w * 0.28).clamp(100.0, 260.0);
-    let val_w = (total_w * 0.36).clamp(120.0, 360.0);
-    let desc_w = (total_w - key_w - val_w - 76.0).max(60.0);
+    let total_w = (ui.available_width() - 16.0).max(160.0);
+    let fields_w = (total_w - 88.0).max(120.0);
+    let key_w = (fields_w * 0.28).max(48.0);
+    let val_w = (fields_w * 0.40).max(56.0);
+    let desc_w = (fields_w - key_w - val_w - 16.0).max(40.0);
 
     ui.horizontal(|ui| {
         ui.add_space(24.0);

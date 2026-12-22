@@ -1,6 +1,6 @@
 [package]
 name = "ruvia"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "Ruvia — Local-first, Rust-native API Development Workspace"
 authors = ["Ruvia Contributors"]

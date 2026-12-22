@@ -302,95 +302,270 @@ pub fn render_app(ctx: &egui::Context, app: &mut AppController) {
             });
         });
 
-    // Left Resizable Sidebar
-    egui::SidePanel::left("left_sidebar")
-        .resizable(true)
-        .default_width(270.0)
-        .width_range(200.0..=440.0)
-        .frame(
-            egui::Frame::NONE
-                .fill(palette.bg_rail)
-                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-                .inner_margin(egui::Margin::same(10)),
-        )
-        .show(ctx, |ui| {
-            sidebar::render_sidebar(ui, app, palette);
-        });
-
-    // Central Workspace: Request Tabs + Split Editor/Response
+    // Central Workspace with strictly clipped, freely draggable Left Sidebar + Request/Response splitters.
     egui::CentralPanel::default()
-        .frame(
-            egui::Frame::NONE
-                .fill(palette.bg_canvas)
-                .inner_margin(egui::Margin::same(10)),
-        )
+        .frame(egui::Frame::NONE.fill(palette.bg_canvas))
         .show(ctx, |ui| {
-            render_tab_bar(ui, app, palette);
-            ui.add_space(6.0);
+            let full_rect = ui.available_rect_before_wrap();
+            let mut persist_layout = false;
 
-            match app.settings.split_orientation {
-                SplitOrientation::Horizontal => {
-                    let avail = ui.available_size();
-                    let left_w = (avail.x * 0.50).max(260.0);
-                    egui::SidePanel::left("req_split_panel")
-                        .exact_width(left_w)
-                        .resizable(true)
-                        .width_range(240.0..=(avail.x - 240.0).max(280.0))
-                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
-                            egui::Margin {
-                                right: 10,
-                                left: 0,
-                                top: 0,
-                                bottom: 0,
-                            },
-                        ))
-                        .show_inside(ui, |ui| {
-                            request_editor::render_request_editor(ui, app, palette);
-                        });
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
-                            egui::Margin {
-                                left: 10,
-                                right: 0,
-                                top: 0,
-                                bottom: 0,
-                            },
-                        ))
-                        .show_inside(ui, |ui| {
-                            response_panel::render_response_panel(ui, app, palette);
-                        });
+            // Clamp left sidebar width so it can be freely dragged narrow or wide without breaking layout.
+            let sidebar_w = clamp_sidebar_width(full_rect.width(), app.settings.sidebar_width);
+            app.settings.sidebar_width = sidebar_w;
+
+            let sidebar_rect =
+                egui::Rect::from_min_size(full_rect.min, vec2(sidebar_w, full_rect.height()));
+            let sidebar_handle_rect = egui::Rect::from_min_size(
+                egui::pos2(sidebar_rect.right(), full_rect.top()),
+                vec2(SPLITTER_SIZE, full_rect.height()),
+            );
+            let workspace_rect = egui::Rect::from_min_max(
+                egui::pos2(sidebar_handle_rect.right(), full_rect.top()),
+                full_rect.max,
+            );
+
+            // Render Left Sidebar inside an explicitly bounded & clipped child UI.
+            ui.painter()
+                .rect_filled(sidebar_rect, CornerRadius::ZERO, palette.bg_rail);
+            let sidebar_inner = sidebar_rect.shrink(10.0);
+            if sidebar_inner.width() > 20.0 && sidebar_inner.height() > 20.0 {
+                let mut sidebar_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("left_sidebar_pane")
+                        .max_rect(sidebar_inner)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                sidebar_ui.set_clip_rect(sidebar_rect);
+                sidebar::render_sidebar(&mut sidebar_ui, app, palette);
+            }
+
+            // Draggable Left Sidebar splitter handle.
+            let sb_resp = ui
+                .interact(
+                    sidebar_handle_rect,
+                    ui.id().with("left_sidebar_splitter"),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .on_hover_text("Drag to resize sidebar (double-click to reset)");
+            if sb_resp.dragged() {
+                if let Some(pos) = sb_resp.interact_pointer_pos() {
+                    let desired = pos.x - full_rect.left() - SPLITTER_SIZE * 0.5;
+                    app.settings.sidebar_width = clamp_sidebar_width(full_rect.width(), desired);
                 }
-                SplitOrientation::Vertical => {
-                    let avail = ui.available_size();
-                    let top_h = (avail.y * 0.48).max(200.0);
-                    egui::TopBottomPanel::top("req_split_top")
-                        .resizable(true)
-                        .default_height(top_h)
-                        .height_range(160.0..=(avail.y - 160.0).max(200.0))
-                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
-                            egui::Margin {
-                                bottom: 8,
-                                top: 0,
-                                left: 0,
-                                right: 0,
-                            },
-                        ))
-                        .show_inside(ui, |ui| {
-                            request_editor::render_request_editor(ui, app, palette);
-                        });
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
-                            egui::Margin {
-                                top: 8,
-                                bottom: 0,
-                                left: 0,
-                                right: 0,
-                            },
-                        ))
-                        .show_inside(ui, |ui| {
-                            response_panel::render_response_panel(ui, app, palette);
-                        });
+            }
+            if sb_resp.double_clicked() {
+                app.settings.sidebar_width = 270.0;
+                persist_layout = true;
+            }
+            if sb_resp.drag_stopped() {
+                persist_layout = true;
+            }
+            paint_splitter(
+                ui,
+                sidebar_handle_rect,
+                true,
+                sb_resp.hovered() || sb_resp.dragged(),
+                palette,
+            );
+
+            // Render Main Workspace (Tab Bar + Request/Response split panes).
+            let ws_inner = workspace_rect.shrink(10.0);
+            if ws_inner.width() > 40.0 && ws_inner.height() > 40.0 {
+                let mut ws_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("workspace_pane")
+                        .max_rect(ws_inner)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                ws_ui.set_clip_rect(workspace_rect);
+                render_tab_bar(&mut ws_ui, app, palette);
+                ws_ui.add_space(6.0);
+
+                let split_rect = ws_ui.available_rect_before_wrap();
+                match app.settings.split_orientation {
+                    SplitOrientation::Horizontal => {
+                        let (left_w, _right_w) = compute_split_sizes(
+                            split_rect.width(),
+                            app.settings.split_ratio,
+                            200.0,
+                            SPLITTER_SIZE,
+                        );
+                        let left_rect = egui::Rect::from_min_size(
+                            split_rect.min,
+                            vec2(left_w, split_rect.height()),
+                        );
+                        let handle_rect = egui::Rect::from_min_size(
+                            egui::pos2(left_rect.right(), split_rect.top()),
+                            vec2(SPLITTER_SIZE, split_rect.height()),
+                        );
+                        let right_rect = egui::Rect::from_min_max(
+                            egui::pos2(handle_rect.right(), split_rect.top()),
+                            split_rect.max,
+                        );
+
+                        let left_inner = egui::Rect::from_min_max(
+                            left_rect.min,
+                            egui::pos2(
+                                (left_rect.right() - 6.0).max(left_rect.left()),
+                                left_rect.bottom(),
+                            ),
+                        );
+                        let mut left_ui = ws_ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("req_split_pane")
+                                .max_rect(left_inner)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        left_ui.set_clip_rect(left_rect);
+                        request_editor::render_request_editor(&mut left_ui, app, palette);
+
+                        let h_resp = ws_ui
+                            .interact(
+                                handle_rect,
+                                ws_ui.id().with("req_resp_h_splitter"),
+                                egui::Sense::click_and_drag(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                            .on_hover_text("Drag to resize panels (double-click to reset 50/50)");
+                        if h_resp.dragged() {
+                            if let Some(pos) = h_resp.interact_pointer_pos() {
+                                let usable = (split_rect.width() - SPLITTER_SIZE).max(1.0);
+                                let raw_left = pos.x - split_rect.left() - SPLITTER_SIZE * 0.5;
+                                let (clamped_left, _) = compute_split_sizes(
+                                    split_rect.width(),
+                                    raw_left / usable,
+                                    200.0,
+                                    SPLITTER_SIZE,
+                                );
+                                app.settings.split_ratio =
+                                    (clamped_left / usable).clamp(0.10, 0.90);
+                            }
+                        }
+                        if h_resp.double_clicked() {
+                            app.settings.split_ratio = 0.50;
+                            persist_layout = true;
+                        }
+                        if h_resp.drag_stopped() {
+                            persist_layout = true;
+                        }
+                        paint_splitter(
+                            &ws_ui,
+                            handle_rect,
+                            true,
+                            h_resp.hovered() || h_resp.dragged(),
+                            palette,
+                        );
+
+                        let right_inner = egui::Rect::from_min_max(
+                            egui::pos2(
+                                (right_rect.left() + 6.0).min(right_rect.right()),
+                                right_rect.top(),
+                            ),
+                            right_rect.max,
+                        );
+                        let mut right_ui = ws_ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("resp_split_pane")
+                                .max_rect(right_inner)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        right_ui.set_clip_rect(right_rect);
+                        response_panel::render_response_panel(&mut right_ui, app, palette);
+                    }
+                    SplitOrientation::Vertical => {
+                        let (top_h, _bottom_h) = compute_split_sizes(
+                            split_rect.height(),
+                            app.settings.split_ratio,
+                            140.0,
+                            SPLITTER_SIZE,
+                        );
+                        let top_rect = egui::Rect::from_min_size(
+                            split_rect.min,
+                            vec2(split_rect.width(), top_h),
+                        );
+                        let handle_rect = egui::Rect::from_min_size(
+                            egui::pos2(split_rect.left(), top_rect.bottom()),
+                            vec2(split_rect.width(), SPLITTER_SIZE),
+                        );
+                        let bottom_rect = egui::Rect::from_min_max(
+                            egui::pos2(split_rect.left(), handle_rect.bottom()),
+                            split_rect.max,
+                        );
+
+                        let top_inner = egui::Rect::from_min_max(
+                            top_rect.min,
+                            egui::pos2(
+                                top_rect.right(),
+                                (top_rect.bottom() - 4.0).max(top_rect.top()),
+                            ),
+                        );
+                        let mut top_ui = ws_ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("req_split_top_pane")
+                                .max_rect(top_inner)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        top_ui.set_clip_rect(top_rect);
+                        request_editor::render_request_editor(&mut top_ui, app, palette);
+
+                        let v_resp = ws_ui
+                            .interact(
+                                handle_rect,
+                                ws_ui.id().with("req_resp_v_splitter"),
+                                egui::Sense::click_and_drag(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                            .on_hover_text("Drag to resize panels (double-click to reset)");
+                        if v_resp.dragged() {
+                            if let Some(pos) = v_resp.interact_pointer_pos() {
+                                let usable = (split_rect.height() - SPLITTER_SIZE).max(1.0);
+                                let raw_top = pos.y - split_rect.top() - SPLITTER_SIZE * 0.5;
+                                let (clamped_top, _) = compute_split_sizes(
+                                    split_rect.height(),
+                                    raw_top / usable,
+                                    140.0,
+                                    SPLITTER_SIZE,
+                                );
+                                app.settings.split_ratio = (clamped_top / usable).clamp(0.10, 0.90);
+                            }
+                        }
+                        if v_resp.double_clicked() {
+                            app.settings.split_ratio = 0.48;
+                            persist_layout = true;
+                        }
+                        if v_resp.drag_stopped() {
+                            persist_layout = true;
+                        }
+                        paint_splitter(
+                            &ws_ui,
+                            handle_rect,
+                            false,
+                            v_resp.hovered() || v_resp.dragged(),
+                            palette,
+                        );
+
+                        let bottom_inner = egui::Rect::from_min_max(
+                            egui::pos2(
+                                bottom_rect.left(),
+                                (bottom_rect.top() + 4.0).min(bottom_rect.bottom()),
+                            ),
+                            bottom_rect.max,
+                        );
+                        let mut bottom_ui = ws_ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("resp_split_bottom_pane")
+                                .max_rect(bottom_inner)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        bottom_ui.set_clip_rect(bottom_rect);
+                        response_panel::render_response_panel(&mut bottom_ui, app, palette);
+                    }
                 }
+            }
+
+            if persist_layout {
+                app.persist_settings();
             }
         });
 
@@ -909,5 +1084,61 @@ fn handle_keyboard_shortcuts(ctx: &egui::Context, app: &mut AppController) {
     }
     if open_settings {
         app.settings_modal.open = true;
+    }
+}
+
+pub const SPLITTER_SIZE: f32 = 6.0;
+
+/// Clamp the left sidebar width so it can be freely dragged narrow or wide while preserving workspace room.
+pub fn clamp_sidebar_width(total_w: f32, requested: f32) -> f32 {
+    let val = if requested.is_finite() {
+        requested
+    } else {
+        270.0
+    };
+    let max_w = (total_w * 0.45)
+        .max(260.0)
+        .min((total_w - 360.0).max(180.0));
+    val.clamp(180.0, max_w)
+}
+
+/// Compute strictly bounded `(first_size, second_size)` split sizes from a fractional ratio.
+pub fn compute_split_sizes(total: f32, ratio: f32, min_pane: f32, handle_size: f32) -> (f32, f32) {
+    let r = if ratio.is_finite() { ratio } else { 0.50 };
+    let usable = (total - handle_size).max(0.0);
+    if usable <= min_pane * 2.0 {
+        let half = usable * 0.5;
+        return (half, usable - half);
+    }
+    let first = (usable * r).clamp(min_pane, usable - min_pane);
+    (first, (usable - first).max(0.0))
+}
+
+fn paint_splitter(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    vertical: bool,
+    active: bool,
+    palette: ThemePalette,
+) {
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, palette.accent_soft);
+        let thickness = 2.0_f32;
+        let line_rect = if vertical {
+            egui::Rect::from_center_size(rect.center(), vec2(thickness, rect.height()))
+        } else {
+            egui::Rect::from_center_size(rect.center(), vec2(rect.width(), thickness))
+        };
+        ui.painter()
+            .rect_filled(line_rect, CornerRadius::same(1), palette.accent);
+    } else {
+        let line_rect = if vertical {
+            egui::Rect::from_center_size(rect.center(), vec2(1.0_f32, rect.height()))
+        } else {
+            egui::Rect::from_center_size(rect.center(), vec2(rect.width(), 1.0_f32))
+        };
+        ui.painter()
+            .rect_filled(line_rect, CornerRadius::ZERO, palette.border_subtle);
     }
 }

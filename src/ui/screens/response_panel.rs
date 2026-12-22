@@ -82,10 +82,50 @@ pub fn render_response_panel(ui: &mut Ui, app: &mut AppController, palette: Them
                 });
         });
     } else if let Some(ref resp) = tab.response {
-        // Signature Move: Inline Response Telemetry Strip
+        // Signature Move: Inline Response Telemetry Strip (wraps cleanly at narrow widths with zero overlap)
         let (status_fg, status_bg) = palette.status_colors(resp.status_code);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        let render_actions = |ui: &mut Ui,
+                              copy_body: &mut Option<String>,
+                              copy_curl: &mut Option<String>,
+                              save_bytes: &mut Option<Vec<u8>>| {
+            if icons::button(
+                ui,
+                Icon::Export,
+                24.0,
+                palette.text_secondary,
+                palette.bg_hover,
+                "Save response body to file",
+            )
+            .clicked()
+            {
+                *save_bytes = Some(resp.body_bytes.clone());
+            }
+            if icons::button(
+                ui,
+                Icon::Code,
+                24.0,
+                palette.text_secondary,
+                palette.bg_hover,
+                "Copy request as cURL",
+            )
+            .clicked()
+            {
+                *copy_curl = Some(generate_curl(&tab.request));
+            }
+            if icons::button(
+                ui,
+                Icon::Copy,
+                24.0,
+                palette.text_secondary,
+                palette.bg_hover,
+                "Copy response body",
+            )
+            .clicked()
+            {
+                *copy_body = Some(resp.body_text());
+            }
+        };
+        let render_badges = |ui: &mut Ui| {
             egui::Frame::NONE
                 .fill(status_bg)
                 .stroke(Stroke::new(1.0_f32, status_fg.linear_multiply(0.45)))
@@ -116,46 +156,28 @@ pub fn render_response_panel(ui: &mut Ui, app: &mut AppController, palette: Them
             if resp.truncated {
                 ui.label(RichText::new("Truncated").size(11.0).color(palette.warning));
             }
+        };
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icons::button(
-                    ui,
-                    Icon::Export,
-                    24.0,
-                    palette.text_secondary,
-                    palette.bg_hover,
-                    "Save response body to file",
-                )
-                .clicked()
-                {
-                    save_bytes = Some(resp.body_bytes.clone());
-                }
-                if icons::button(
-                    ui,
-                    Icon::Code,
-                    24.0,
-                    palette.text_secondary,
-                    palette.bg_hover,
-                    "Copy request as cURL",
-                )
-                .clicked()
-                {
-                    copy_curl = Some(generate_curl(&tab.request));
-                }
-                if icons::button(
-                    ui,
-                    Icon::Copy,
-                    24.0,
-                    palette.text_secondary,
-                    palette.bg_hover,
-                    "Copy response body",
-                )
-                .clicked()
-                {
-                    copy_body = Some(resp.body_text());
-                }
+        if ui.available_width() >= 340.0 {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                render_badges(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    render_actions(ui, &mut copy_body, &mut copy_curl, &mut save_bytes);
+                });
             });
-        });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                render_badges(ui);
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                render_actions(ui, &mut copy_body, &mut copy_curl, &mut save_bytes);
+            });
+        }
 
         // Restrained 2px inline duration bar (capped smoothly at 3000 ms visual scale)
         let (bar_rect, _) =
@@ -178,7 +200,7 @@ pub fn render_response_panel(ui: &mut Ui, app: &mut AppController, palette: Them
             "Tests".to_string()
         };
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (sub, lbl) in [
                 (ResponseSubTab::Pretty, "Pretty".to_string()),
@@ -226,10 +248,11 @@ pub fn render_response_panel(ui: &mut Ui, app: &mut AppController, palette: Them
             ResponseSubTab::Pretty | ResponseSubTab::Raw
         ) {
             ui.horizontal(|ui| {
+                let search_w = (ui.available_width() - 96.0).clamp(80.0, 220.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut tab.response_search)
                         .hint_text("Search response (Ctrl+F)...")
-                        .desired_width(220.0),
+                        .desired_width(search_w),
                 );
                 if !tab.response_search.is_empty() {
                     let source = tab.cached_pretty_json.as_deref().unwrap_or("");
