@@ -1,6 +1,8 @@
 use egui::{vec2, Align, Color32, CornerRadius, Layout, RichText, Stroke, Ui};
 
-use crate::app::state::{ConfirmDeleteTarget, PaletteMode, SettingsTab, SnippetLang, ToastKind};
+use crate::app::state::{
+    ConfirmDeleteTarget, PaletteMode, SettingsTab, SnippetLang, ToastKind, UpdateStatus,
+};
 use crate::app::AppController;
 use crate::config::{APP_NAME, APP_REPOSITORY_URL, APP_TAGLINE, APP_VERSION};
 use crate::core::collection::{DropTarget, MoveItem};
@@ -8,6 +10,7 @@ use crate::core::environment::{Environment, Variable};
 use crate::core::import_export::curl::{
     generate_curl, generate_js_fetch, generate_python_requests, generate_rust_reqwest,
 };
+use crate::network::updater::UpdateCheckResult;
 use crate::settings::{SplitOrientation, ThemeMode};
 use crate::ui::branding;
 use crate::ui::icons::{self, Icon};
@@ -449,7 +452,7 @@ pub fn render_settings_modal(ctx: &egui::Context, app: &mut AppController, palet
                     );
                 }
                 SettingsTab::About => {
-                    render_about_contents(ui, app, palette);
+                    render_about_contents(ui, ctx, app, palette);
                 }
             }
         });
@@ -518,6 +521,7 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
         ("toggle_split", "Toggle Layout (Side-by-side / Stacked)", ""),
         ("settings", "Open Settings", "Ctrl+,"),
         ("mcp_settings", "MCP Integration Settings", ""),
+        ("check_updates", "Check for Updates", ""),
         ("about", "About Ruvia", ""),
         ("code", "Generate Code Snippet (cURL/Rust/JS/Python)", ""),
     ];
@@ -880,6 +884,10 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
                 app.settings_modal.open = true;
                 app.settings_modal.active_tab = SettingsTab::Integrations;
                 app.refresh_mcp_activity_log();
+            }
+            "check_updates" => {
+                app.about_modal_open = true;
+                app.check_for_updates(ctx);
             }
             "about" => app.about_modal_open = true,
             "code" => app.snippet_modal.open = true,
@@ -1310,12 +1318,18 @@ pub fn render_about_modal(ctx: &egui::Context, app: &mut AppController, palette:
         .default_width(420.0)
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            render_about_contents(ui, app, palette);
+            render_about_contents(ui, ctx, app, palette);
         });
     app.about_modal_open = open;
 }
 
-pub fn render_about_contents(ui: &mut Ui, app: &AppController, palette: ThemePalette) {
+pub fn render_about_contents(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    app: &mut AppController,
+    palette: ThemePalette,
+) {
+    let mut trigger_check = false;
     ui.vertical_centered(|ui| {
         // White showcase card preserves the exact 3:2 aspect ratio of the monochrome Ruvia logo.
         egui::Frame::NONE
@@ -1358,6 +1372,95 @@ pub fn render_about_contents(ui: &mut Ui, app: &AppController, palette: ThemePal
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(APP_REPOSITORY_URL);
+
+        ui.add_space(10.0);
+        let is_checking = matches!(app.update_status, UpdateStatus::Checking);
+        let btn_label = if is_checking {
+            "Checking for updates..."
+        } else {
+            "Check for Updates"
+        };
+        if ui
+            .add_enabled(
+                !is_checking,
+                egui::Button::new(RichText::new(btn_label).size(11.5).color(palette.accent_fg))
+                    .fill(palette.accent)
+                    .stroke(Stroke::NONE),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            trigger_check = true;
+        }
+
+        match &app.update_status {
+            UpdateStatus::Idle | UpdateStatus::Checking => {}
+            UpdateStatus::Checked(UpdateCheckResult::UpToDate {
+                current_version, ..
+            }) => {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("Up to date (v{current_version})"))
+                        .size(11.5)
+                        .color(palette.success),
+                );
+            }
+            UpdateStatus::Checked(UpdateCheckResult::UpdateAvailable {
+                latest_version,
+                download_url,
+                download_label,
+                release_url,
+                notes_preview,
+                ..
+            }) => {
+                ui.add_space(8.0);
+                egui::Frame::NONE
+                    .fill(palette.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, palette.info.gamma_multiply(0.5)))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("Update available: v{latest_version}"))
+                                .size(12.0)
+                                .strong()
+                                .color(palette.info),
+                        );
+                        if !notes_preview.is_empty() {
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(notes_preview)
+                                    .size(10.5)
+                                    .color(palette.text_secondary),
+                            );
+                        }
+                        ui.add_space(5.0);
+                        ui.horizontal(|ui| {
+                            ui.hyperlink_to(
+                                RichText::new(download_label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(palette.accent),
+                                download_url,
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            ui.label(RichText::new("·").color(palette.text_muted));
+                            ui.hyperlink_to(
+                                RichText::new("Release Notes")
+                                    .size(11.0)
+                                    .color(palette.text_secondary),
+                                release_url,
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        });
+                    });
+            }
+            UpdateStatus::Error(msg) => {
+                ui.add_space(6.0);
+                ui.label(RichText::new(msg).size(11.0).color(palette.warning));
+            }
+        }
+
         ui.add_space(8.0);
         if let Some(dir) = app.db.data_dir() {
             ui.label(
@@ -1368,6 +1471,10 @@ pub fn render_about_contents(ui: &mut Ui, app: &AppController, palette: ThemePal
             );
         }
     });
+
+    if trigger_check {
+        app.check_for_updates(ctx);
+    }
 }
 
 // -----------------------------------------------------------------------------

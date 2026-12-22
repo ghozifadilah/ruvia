@@ -9,6 +9,16 @@ use crate::core::request::{ApiRequest, HttpMethod};
 use crate::core::response::ApiResponse;
 use crate::core::testing::CollectionRunSummary;
 use crate::errors::AppError;
+use crate::network::updater::UpdateCheckResult;
+
+#[derive(Debug, Clone, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    Checked(UpdateCheckResult),
+    Error(String),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarSection {

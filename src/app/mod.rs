@@ -15,7 +15,7 @@ use crate::app::state::{
     EnvironmentModalState, ExportModalState, ExportScopeKind, ImportModalState,
     MoveCollectionDialogState, MoveDialogState, PaletteMode, PendingTabClose, RenameTarget,
     RequestTab, RunnerModalState, SettingsModalState, SidebarDragState, SidebarSection, Toast,
-    ToastKind, UndoAction,
+    ToastKind, UndoAction, UpdateStatus,
 };
 use crate::core::collection::{
     validate_move, Collection, CollectionTree, DropTarget, Folder, MoveItem, Workspace,
@@ -87,6 +87,7 @@ pub struct AppController {
     pub last_db_data_version: i64,
     pub last_db_poll: Instant,
     pub mcp_activity_log: Vec<McpActivityEntry>,
+    pub update_status: UpdateStatus,
 }
 
 impl AppController {
@@ -176,6 +177,7 @@ impl AppController {
             last_db_data_version,
             last_db_poll: Instant::now(),
             mcp_activity_log,
+            update_status: UpdateStatus::Idle,
         })
     }
 
@@ -293,6 +295,26 @@ impl AppController {
             }
             Err(e) => self.toast(e.user_message(), ToastKind::Error),
         }
+    }
+
+    pub fn check_for_updates(&mut self, ctx: &egui::Context) {
+        if matches!(self.update_status, UpdateStatus::Checking) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        let tx = self.event_tx.clone();
+        let repaint_ctx = ctx.clone();
+        let proxy = self.settings.proxy.clone();
+        self.runtime.spawn(async move {
+            let result = crate::network::updater::check_for_updates(
+                crate::config::GITHUB_LATEST_RELEASE_API_URL,
+                crate::config::APP_VERSION,
+                &proxy,
+            )
+            .await;
+            let _ = tx.send(AppEvent::UpdateCheckCompleted { result });
+            repaint_ctx.request_repaint();
+        });
     }
 
     pub fn switch_workspace(&mut self, workspace_id: String) {
@@ -1772,6 +1794,33 @@ impl AppController {
                     self.runner_modal.summary = Some(summary);
                     self.toast(msg, ToastKind::Info);
                 }
+                AppEvent::UpdateCheckCompleted { result } => match result {
+                    Ok(res) => {
+                        let (msg, kind) = match &res {
+                            crate::network::updater::UpdateCheckResult::UpdateAvailable {
+                                latest_version,
+                                ..
+                            } => (
+                                format!("Update available: v{latest_version}"),
+                                ToastKind::Info,
+                            ),
+                            crate::network::updater::UpdateCheckResult::UpToDate {
+                                current_version,
+                                ..
+                            } => (
+                                format!("Ruvia is up to date (v{current_version})"),
+                                ToastKind::Success,
+                            ),
+                        };
+                        self.update_status = UpdateStatus::Checked(res);
+                        self.toast(msg, kind);
+                    }
+                    Err(err) => {
+                        let msg = err.user_message();
+                        self.update_status = UpdateStatus::Error(msg.clone());
+                        self.toast(msg, ToastKind::Warning);
+                    }
+                },
             }
         }
         self.prune_toasts();

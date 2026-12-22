@@ -3,6 +3,7 @@ use crate::core::import_export::ImportBundle;
 use crate::core::response::ApiResponse;
 use crate::core::testing::{CollectionRunItemResult, CollectionRunSummary};
 use crate::errors::AppError;
+use crate::network::updater::UpdateCheckResult;
 
 /// Events delivered from background Tokio tasks back to the UI thread.
 pub enum AppEvent {
@@ -22,6 +23,9 @@ pub enum AppEvent {
     RunnerProgress {
         completed: usize,
         total: usize,
+    },
+    UpdateCheckCompleted {
+        result: Result<UpdateCheckResult, AppError>,
     },
 }
 
