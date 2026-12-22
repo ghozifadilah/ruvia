@@ -3,7 +3,7 @@ use crate::core::import_export::ImportBundle;
 use crate::core::response::ApiResponse;
 use crate::core::testing::{CollectionRunItemResult, CollectionRunSummary};
 use crate::errors::AppError;
-use crate::network::updater::UpdateCheckResult;
+use crate::network::updater::{UpdateCheckResult, VerifiedUpdate};
 
 /// Events delivered from background Tokio tasks back to the UI thread.
 pub enum AppEvent {
@@ -26,6 +26,14 @@ pub enum AppEvent {
     },
     UpdateCheckCompleted {
         result: Result<UpdateCheckResult, AppError>,
+    },
+    UpdateDownloadProgress {
+        version: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    UpdateDownloadCompleted {
+        result: Result<VerifiedUpdate, AppError>,
     },
 }
 

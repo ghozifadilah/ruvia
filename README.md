@@ -121,7 +121,7 @@ To build the Windows installer locally (requires [Inno Setup 6](https://jrsoftwa
 
 Outputs are written to `dist/` (`Ruvia-Setup-0.1.0-x64.exe`, `Ruvia-0.1.0-win64-portable.zip`, and `SHA256SUMS.txt`).
 
-You can also check for new versions manually inside **About Ruvia** or via the Command Palette (`Ctrl+K` → **Check for Updates**). Ruvia only contacts GitHub Releases when you explicitly trigger the check—no background telemetry or auto-polling.
+You can also check for new versions and apply verified **in-app updates** manually inside **About Ruvia** or via the Command Palette (`Ctrl+K` → **Check for Updates**). Ruvia downloads the release package from GitHub Releases, verifies its **SHA-256** checksum against `SHA256SUMS.txt`, and installs & restarts in one click—no background telemetry or auto-polling.
 
 ## Prerequisites
 

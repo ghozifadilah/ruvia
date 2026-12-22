@@ -88,6 +88,8 @@ pub struct AppController {
     pub last_db_poll: Instant,
     pub mcp_activity_log: Vec<McpActivityEntry>,
     pub update_status: UpdateStatus,
+    pub update_cancel_tx: Option<oneshot::Sender<()>>,
+    pub update_release_url: String,
 }
 
 impl AppController {
@@ -178,6 +180,8 @@ impl AppController {
             last_db_poll: Instant::now(),
             mcp_activity_log,
             update_status: UpdateStatus::Idle,
+            update_cancel_tx: None,
+            update_release_url: String::new(),
         })
     }
 
@@ -298,7 +302,10 @@ impl AppController {
     }
 
     pub fn check_for_updates(&mut self, ctx: &egui::Context) {
-        if matches!(self.update_status, UpdateStatus::Checking) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        ) {
             return;
         }
         self.update_status = UpdateStatus::Checking;
@@ -315,6 +322,90 @@ impl AppController {
             let _ = tx.send(AppEvent::UpdateCheckCompleted { result });
             repaint_ctx.request_repaint();
         });
+    }
+
+    pub fn start_update_download(&mut self, ctx: &egui::Context) {
+        let UpdateStatus::Checked(crate::network::updater::UpdateCheckResult::UpdateAvailable {
+            latest_version,
+            download_url,
+            asset_name: Some(asset_name),
+            asset_size,
+            checksums_url: Some(checksums_url),
+            release_url,
+            ..
+        }) = self.update_status.clone()
+        else {
+            self.toast(
+                "No downloadable update package with SHA256SUMS.txt is ready.",
+                ToastKind::Warning,
+            );
+            return;
+        };
+
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        self.update_cancel_tx = Some(cancel_tx);
+        self.update_release_url = release_url;
+        self.update_status = UpdateStatus::Downloading {
+            version: latest_version.clone(),
+            downloaded_bytes: 0,
+            total_bytes: (asset_size > 0).then_some(asset_size),
+        };
+
+        let tx = self.event_tx.clone();
+        let progress_tx = tx.clone();
+        let repaint_ctx = ctx.clone();
+        let progress_ctx = ctx.clone();
+        let proxy = self.settings.proxy.clone();
+        let version_for_cb = latest_version.clone();
+
+        self.runtime.spawn(async move {
+            let result = crate::network::updater::download_and_verify_update(
+                &latest_version,
+                &asset_name,
+                &download_url,
+                &checksums_url,
+                asset_size,
+                &proxy,
+                cancel_rx,
+                move |downloaded_bytes, total_bytes| {
+                    let _ = progress_tx.send(AppEvent::UpdateDownloadProgress {
+                        version: version_for_cb.clone(),
+                        downloaded_bytes,
+                        total_bytes,
+                    });
+                    progress_ctx.request_repaint();
+                },
+            )
+            .await;
+            let _ = tx.send(AppEvent::UpdateDownloadCompleted { result });
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    pub fn cancel_update_download(&mut self) {
+        if let Some(tx) = self.update_cancel_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    pub fn install_ready_update(&mut self, ctx: &egui::Context) {
+        let UpdateStatus::ReadyToInstall { update, .. } = self.update_status.clone() else {
+            return;
+        };
+        match crate::network::updater::apply_downloaded_update(&update) {
+            Ok(()) => {
+                self.toast(
+                    format!("Installing Ruvia v{} and restarting...", update.version),
+                    ToastKind::Info,
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                let msg = err.user_message();
+                self.update_status = UpdateStatus::Error(msg.clone());
+                self.toast(msg, ToastKind::Error);
+            }
+        }
     }
 
     pub fn switch_workspace(&mut self, workspace_id: String) {
@@ -1821,6 +1912,44 @@ impl AppController {
                         self.toast(msg, ToastKind::Warning);
                     }
                 },
+                AppEvent::UpdateDownloadProgress {
+                    version,
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    if matches!(self.update_status, UpdateStatus::Downloading { .. }) {
+                        self.update_status = UpdateStatus::Downloading {
+                            version,
+                            downloaded_bytes,
+                            total_bytes,
+                        };
+                    }
+                }
+                AppEvent::UpdateDownloadCompleted { result } => {
+                    self.update_cancel_tx = None;
+                    match result {
+                        Ok(update) => {
+                            let ver = update.version.clone();
+                            self.update_status = UpdateStatus::ReadyToInstall {
+                                update,
+                                release_url: self.update_release_url.clone(),
+                            };
+                            self.toast(
+                                format!("Update v{ver} downloaded and SHA-256 verified."),
+                                ToastKind::Success,
+                            );
+                        }
+                        Err(crate::errors::AppError::Cancelled) => {
+                            self.update_status = UpdateStatus::Idle;
+                            self.toast("Update download cancelled.", ToastKind::Info);
+                        }
+                        Err(err) => {
+                            let msg = err.user_message();
+                            self.update_status = UpdateStatus::Error(msg.clone());
+                            self.toast(msg, ToastKind::Error);
+                        }
+                    }
+                }
             }
         }
         self.prune_toasts();

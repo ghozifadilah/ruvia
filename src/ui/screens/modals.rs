@@ -1330,6 +1330,12 @@ pub fn render_about_contents(
     palette: ThemePalette,
 ) {
     let mut trigger_check = false;
+    let mut trigger_download = false;
+    let mut trigger_cancel = false;
+    let mut trigger_install = false;
+    let mut reset_idle = false;
+    let has_dirty_tabs = app.tabs.iter().any(|t| t.is_dirty());
+
     ui.vertical_centered(|ui| {
         // White showcase card preserves the exact 3:2 aspect ratio of the monochrome Ruvia logo.
         egui::Frame::NONE
@@ -1375,14 +1381,17 @@ pub fn render_about_contents(
 
         ui.add_space(10.0);
         let is_checking = matches!(app.update_status, UpdateStatus::Checking);
+        let is_downloading = matches!(app.update_status, UpdateStatus::Downloading { .. });
         let btn_label = if is_checking {
             "Checking for updates..."
+        } else if is_downloading {
+            "Downloading update..."
         } else {
             "Check for Updates"
         };
         if ui
             .add_enabled(
-                !is_checking,
+                !is_checking && !is_downloading,
                 egui::Button::new(RichText::new(btn_label).size(11.5).color(palette.accent_fg))
                     .fill(palette.accent)
                     .stroke(Stroke::NONE),
@@ -1409,10 +1418,13 @@ pub fn render_about_contents(
                 latest_version,
                 download_url,
                 download_label,
+                asset_name,
+                checksums_url,
                 release_url,
                 notes_preview,
                 ..
             }) => {
+                let can_self_update = asset_name.is_some() && checksums_url.is_some();
                 ui.add_space(8.0);
                 egui::Frame::NONE
                     .fill(palette.bg_surface)
@@ -1434,13 +1446,33 @@ pub fn render_about_contents(
                                     .color(palette.text_secondary),
                             );
                         }
-                        ui.add_space(5.0);
-                        ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if can_self_update
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Download & Verify Update")
+                                                .size(11.5)
+                                                .strong()
+                                                .color(palette.accent_fg),
+                                        )
+                                        .fill(palette.accent)
+                                        .stroke(Stroke::NONE),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                trigger_download = true;
+                            }
                             ui.hyperlink_to(
-                                RichText::new(download_label)
-                                    .size(11.5)
-                                    .strong()
-                                    .color(palette.accent),
+                                RichText::new(if can_self_update {
+                                    "Manual Download"
+                                } else {
+                                    download_label.as_str()
+                                })
+                                .size(11.0)
+                                .color(palette.text_secondary),
                                 download_url,
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1455,9 +1487,130 @@ pub fn render_about_contents(
                         });
                     });
             }
+            UpdateStatus::Downloading {
+                version,
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                ui.add_space(8.0);
+                egui::Frame::NONE
+                    .fill(palette.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, palette.border_strong))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        let dl_mb = *downloaded_bytes as f64 / (1024.0 * 1024.0);
+                        let (frac, label) = match total_bytes {
+                            Some(total) if *total > 0 => {
+                                let total_mb = *total as f64 / (1024.0 * 1024.0);
+                                let f = (*downloaded_bytes as f32 / *total as f32).clamp(0.0, 1.0);
+                                (
+                                    f,
+                                    format!("v{version} · {dl_mb:.1} / {total_mb:.1} MB"),
+                                )
+                            }
+                            _ => (0.5, format!("v{version} · {dl_mb:.1} MB")),
+                        };
+                        let bar = egui::ProgressBar::new(frac)
+                            .text(label)
+                            .animate(total_bytes.is_none());
+                        ui.add_sized(vec2(320.0, 18.0), bar);
+                        ui.add_space(4.0);
+                        if ui
+                            .small_button("Cancel")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            trigger_cancel = true;
+                        }
+                    });
+            }
+            UpdateStatus::ReadyToInstall {
+                update,
+                release_url,
+            } => {
+                ui.add_space(8.0);
+                let short_sha = &update.sha256_hex[..update.sha256_hex.len().min(12)];
+                egui::Frame::NONE
+                    .fill(palette.success_soft)
+                    .stroke(Stroke::new(1.0_f32, palette.success.gamma_multiply(0.5)))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Verified v{} · SHA-256 {short_sha}...",
+                                update.version
+                            ))
+                            .size(11.5)
+                            .strong()
+                            .color(palette.success),
+                        );
+                        if has_dirty_tabs {
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new("You have unsaved tab edits. Save them before restarting.")
+                                    .size(10.5)
+                                    .color(palette.warning),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Install & Restart")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(palette.accent_fg),
+                                    )
+                                    .fill(palette.success)
+                                    .stroke(Stroke::NONE),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                trigger_install = true;
+                            }
+                            if ui
+                                .small_button("Later")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                reset_idle = true;
+                            }
+                            if !release_url.is_empty() {
+                                ui.hyperlink_to(
+                                    RichText::new("Notes")
+                                        .size(11.0)
+                                        .color(palette.text_secondary),
+                                    release_url,
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            }
+                        });
+                    });
+            }
             UpdateStatus::Error(msg) => {
                 ui.add_space(6.0);
                 ui.label(RichText::new(msg).size(11.0).color(palette.warning));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("Retry")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        trigger_check = true;
+                    }
+                    ui.hyperlink_to(
+                        RichText::new("Open Releases")
+                            .size(11.0)
+                            .color(palette.text_secondary),
+                        format!("{APP_REPOSITORY_URL}/releases"),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                });
             }
         }
 
@@ -1474,6 +1627,18 @@ pub fn render_about_contents(
 
     if trigger_check {
         app.check_for_updates(ctx);
+    }
+    if trigger_download {
+        app.start_update_download(ctx);
+    }
+    if trigger_cancel {
+        app.cancel_update_download();
+    }
+    if trigger_install {
+        app.install_ready_update(ctx);
+    }
+    if reset_idle {
+        app.update_status = UpdateStatus::Idle;
     }
 }
 

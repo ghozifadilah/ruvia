@@ -9,7 +9,7 @@ use crate::core::request::{ApiRequest, HttpMethod, KeyValuePair, MultipartField,
 use crate::core::response::ApiResponse;
 use crate::core::testing::CollectionRunSummary;
 use crate::errors::AppError;
-use crate::network::updater::UpdateCheckResult;
+use crate::network::updater::{UpdateCheckResult, VerifiedUpdate};
 
 #[derive(Debug, Clone, Default)]
 pub enum UpdateStatus {
@@ -17,6 +17,15 @@ pub enum UpdateStatus {
     Idle,
     Checking,
     Checked(UpdateCheckResult),
+    Downloading {
+        version: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    ReadyToInstall {
+        update: VerifiedUpdate,
+        release_url: String,
+    },
     Error(String),
 }
 
