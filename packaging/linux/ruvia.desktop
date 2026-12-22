@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ruvia
+GenericName=API Development Workspace
+Comment=Fast, local-first HTTP API client and workspace
+Exec=ruvia
+Icon=ruvia
+Terminal=false
+Categories=Development;WebDevelopment;Network;
+Keywords=api;http;rest;har;postman;openapi;curl;
+StartupWMClass=dev.ruvia.app

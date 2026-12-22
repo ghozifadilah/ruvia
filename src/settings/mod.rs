@@ -1,0 +1,87 @@
+use serde::{Deserialize, Serialize};
+
+use crate::config::{
+    DEFAULT_HISTORY_RETENTION_DAYS, DEFAULT_MAX_REDIRECTS, DEFAULT_MAX_RESPONSE_BYTES,
+    DEFAULT_TIMEOUT_MS,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "System",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SplitOrientation {
+    /// Request editor on the left, response panel on the right.
+    #[default]
+    Horizontal,
+    /// Request editor on top, response panel on the bottom.
+    Vertical,
+}
+
+impl SplitOrientation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Horizontal => "Side-by-side",
+            Self::Vertical => "Stacked",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProxySettings {
+    pub enabled: bool,
+    pub url: String,
+    pub bypass: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub theme: ThemeMode,
+    pub split_orientation: SplitOrientation,
+    pub default_timeout_ms: u64,
+    pub follow_redirects: bool,
+    pub max_redirects: usize,
+    pub verify_tls: bool,
+    pub record_history: bool,
+    pub history_retention_days: u32,
+    pub persist_sensitive_history: bool,
+    pub max_response_bytes: usize,
+    pub proxy: ProxySettings,
+    pub active_workspace_id: Option<String>,
+    pub active_environment_id: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::Dark,
+            split_orientation: SplitOrientation::Horizontal,
+            default_timeout_ms: DEFAULT_TIMEOUT_MS,
+            follow_redirects: true,
+            max_redirects: DEFAULT_MAX_REDIRECTS,
+            verify_tls: true,
+            record_history: true,
+            history_retention_days: DEFAULT_HISTORY_RETENTION_DAYS,
+            persist_sensitive_history: false,
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            proxy: ProxySettings::default(),
+            active_workspace_id: None,
+            active_environment_id: None,
+        }
+    }
+}

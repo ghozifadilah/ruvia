@@ -1,0 +1,913 @@
+use egui::{vec2, Align, Color32, CornerRadius, Layout, RichText, Stroke};
+
+use crate::app::state::{CreateDialog, PaletteMode, ToastKind};
+use crate::app::AppController;
+use crate::config::APP_NAME;
+use crate::settings::{SplitOrientation, ThemeMode};
+use crate::ui::branding;
+use crate::ui::icons::{self, Icon};
+use crate::ui::screens::{import_export_modal, modals, request_editor, response_panel, sidebar};
+use crate::ui::theme::ThemePalette;
+
+/// Render the complete Ruvia desktop shell.
+pub fn render_app(ctx: &egui::Context, app: &mut AppController) {
+    app.poll_events();
+
+    let palette = ThemePalette::resolve(app.settings.theme, ctx);
+    palette.apply(ctx);
+
+    handle_keyboard_shortcuts(ctx, app);
+
+    // Top Header Bar
+    egui::TopBottomPanel::top("top_header")
+        .exact_height(46.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(palette.bg_rail)
+                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                .inner_margin(egui::Margin::symmetric(12, 6)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                // Ruvia brand emblem + clickable name (opens About Ruvia)
+                let brand_resp = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        ui.add(
+                            egui::Image::from_uri(branding::EMBLEM_URI)
+                                .fit_to_exact_size(vec2(24.0, 24.0))
+                                .corner_radius(CornerRadius::same(12)),
+                        );
+                        ui.label(
+                            RichText::new(APP_NAME)
+                                .size(14.0)
+                                .strong()
+                                .color(palette.text_primary),
+                        )
+                    })
+                    .response;
+                let brand_click = ui
+                    .interact(
+                        brand_resp.rect,
+                        ui.id().with("header_brand_click"),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if brand_click.on_hover_text("About Ruvia").clicked() {
+                    app.about_modal_open = true;
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                // Workspace selector
+                let ws_name = app
+                    .active_workspace()
+                    .map(|w| w.name.clone())
+                    .unwrap_or_else(|| "Workspace".to_string());
+                let mut switch_ws = None;
+                let mut create_ws = false;
+                egui::ComboBox::from_id_salt("header_ws_select")
+                    .selected_text(RichText::new(ws_name).size(12.0))
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for w in &app.workspaces {
+                            if ui
+                                .selectable_label(w.id == app.active_workspace_id, &w.name)
+                                .clicked()
+                            {
+                                switch_ws = Some(w.id.clone());
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("+ New Workspace...").clicked() {
+                            create_ws = true;
+                        }
+                    });
+                if let Some(id) = switch_ws {
+                    app.switch_workspace(id);
+                }
+                if create_ws {
+                    app.create_dialog = Some(CreateDialog::Workspace {
+                        name: String::new(),
+                    });
+                }
+
+                // Environment selector
+                let env_label = app
+                    .active_environment()
+                    .map(|e| e.name.as_str())
+                    .unwrap_or("No Environment");
+                let mut next_env: Option<Option<String>> = None;
+                egui::ComboBox::from_id_salt("header_env_select")
+                    .selected_text(RichText::new(env_label).size(12.0))
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(app.active_environment_id.is_none(), "No Environment")
+                            .clicked()
+                        {
+                            next_env = Some(None);
+                        }
+                        for e in &app.environments {
+                            let active =
+                                app.active_environment_id.as_deref() == Some(e.id.as_str());
+                            if ui.selectable_label(active, &e.name).clicked() {
+                                next_env = Some(Some(e.id.clone()));
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Manage Environments...").clicked() {
+                            app.env_modal.open = true;
+                        }
+                    });
+                if let Some(val) = next_env {
+                    app.active_environment_id = val;
+                    app.persist_settings();
+                }
+
+                // Right-aligned global actions
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    if icons::button(
+                        ui,
+                        Icon::Settings,
+                        28.0,
+                        palette.text_secondary,
+                        palette.bg_hover,
+                        "Settings (Ctrl+,)",
+                    )
+                    .clicked()
+                    {
+                        app.settings_modal.open = true;
+                    }
+
+                    // One-click Dark / Light theme switch
+                    let theme_icon = if palette.is_dark {
+                        Icon::Sun
+                    } else {
+                        Icon::Moon
+                    };
+                    let theme_tip = if palette.is_dark {
+                        "Switch to Light theme"
+                    } else {
+                        "Switch to Dark theme"
+                    };
+                    if icons::button(
+                        ui,
+                        theme_icon,
+                        28.0,
+                        palette.text_primary,
+                        palette.bg_hover,
+                        theme_tip,
+                    )
+                    .clicked()
+                    {
+                        app.toggle_theme();
+                    }
+
+                    // Split orientation toggle
+                    let split_icon = match app.settings.split_orientation {
+                        SplitOrientation::Horizontal => Icon::SplitH,
+                        SplitOrientation::Vertical => Icon::SplitV,
+                    };
+                    if icons::button(
+                        ui,
+                        split_icon,
+                        28.0,
+                        palette.text_secondary,
+                        palette.bg_hover,
+                        "Toggle editor/response layout",
+                    )
+                    .clicked()
+                    {
+                        app.settings.split_orientation = match app.settings.split_orientation {
+                            SplitOrientation::Horizontal => SplitOrientation::Vertical,
+                            SplitOrientation::Vertical => SplitOrientation::Horizontal,
+                        };
+                        app.persist_settings();
+                    }
+
+                    // Export button
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Export")
+                                    .size(12.0)
+                                    .color(palette.text_primary),
+                            )
+                            .fill(palette.bg_surface)
+                            .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                            .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        app.open_export_modal_for_workspace();
+                    }
+
+                    // Prominent Import button (supports .har, Postman, OpenAPI, cURL, Backup)
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Import")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.accent),
+                            )
+                            .fill(palette.accent_soft)
+                            .stroke(Stroke::new(1.0_f32, palette.accent.linear_multiply(0.35)))
+                            .corner_radius(CornerRadius::same(6)),
+                        )
+                        .on_hover_text("Import .har, Postman, OpenAPI, cURL, or Backup")
+                        .clicked()
+                    {
+                        app.open_import_modal();
+                    }
+
+                    // Command palette trigger
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Search  Ctrl+K")
+                                    .size(11.5)
+                                    .color(palette.text_muted),
+                            )
+                            .fill(palette.bg_surface)
+                            .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                            .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        app.open_palette(PaletteMode::Commands);
+                    }
+                });
+            });
+        });
+
+    // Bottom Status Bar
+    egui::TopBottomPanel::bottom("status_bar")
+        .exact_height(26.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(palette.bg_rail)
+                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                .inner_margin(egui::Margin::symmetric(12, 3)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                let status_dot = if app.active_tab().is_some_and(|t| t.is_loading) {
+                    palette.accent
+                } else {
+                    palette.success
+                };
+                let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.0, status_dot);
+                ui.label(
+                    RichText::new(&app.last_status_message)
+                        .size(11.0)
+                        .color(palette.text_secondary),
+                );
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let theme_str = match app.settings.theme {
+                        ThemeMode::Dark => "Dark",
+                        ThemeMode::Light => "Light",
+                        ThemeMode::System => "System",
+                    };
+                    ui.label(
+                        RichText::new(theme_str)
+                            .size(11.0)
+                            .color(palette.text_muted),
+                    );
+                    ui.separator();
+                    if app.settings.proxy.enabled {
+                        ui.label(RichText::new("Proxy ON").size(11.0).color(palette.warning));
+                        ui.separator();
+                    }
+                    if !app.settings.verify_tls {
+                        ui.label(RichText::new("TLS Off").size(11.0).color(palette.warning));
+                        ui.separator();
+                    }
+                    let env_name = app
+                        .active_environment()
+                        .map(|e| e.name.as_str())
+                        .unwrap_or("No Env");
+                    ui.label(
+                        RichText::new(format!("Env: {env_name}"))
+                            .size(11.0)
+                            .color(palette.text_secondary),
+                    );
+                });
+            });
+        });
+
+    // Left Resizable Sidebar
+    egui::SidePanel::left("left_sidebar")
+        .resizable(true)
+        .default_width(270.0)
+        .width_range(200.0..=440.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(palette.bg_rail)
+                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                .inner_margin(egui::Margin::same(10)),
+        )
+        .show(ctx, |ui| {
+            sidebar::render_sidebar(ui, app, palette);
+        });
+
+    // Central Workspace: Request Tabs + Split Editor/Response
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::NONE
+                .fill(palette.bg_canvas)
+                .inner_margin(egui::Margin::same(10)),
+        )
+        .show(ctx, |ui| {
+            render_tab_bar(ui, app, palette);
+            ui.add_space(6.0);
+
+            match app.settings.split_orientation {
+                SplitOrientation::Horizontal => {
+                    let avail = ui.available_size();
+                    let left_w = (avail.x * 0.50).max(260.0);
+                    egui::SidePanel::left("req_split_panel")
+                        .exact_width(left_w)
+                        .resizable(true)
+                        .width_range(240.0..=(avail.x - 240.0).max(280.0))
+                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
+                            egui::Margin {
+                                right: 10,
+                                left: 0,
+                                top: 0,
+                                bottom: 0,
+                            },
+                        ))
+                        .show_inside(ui, |ui| {
+                            request_editor::render_request_editor(ui, app, palette);
+                        });
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
+                            egui::Margin {
+                                left: 10,
+                                right: 0,
+                                top: 0,
+                                bottom: 0,
+                            },
+                        ))
+                        .show_inside(ui, |ui| {
+                            response_panel::render_response_panel(ui, app, palette);
+                        });
+                }
+                SplitOrientation::Vertical => {
+                    let avail = ui.available_size();
+                    let top_h = (avail.y * 0.48).max(200.0);
+                    egui::TopBottomPanel::top("req_split_top")
+                        .resizable(true)
+                        .default_height(top_h)
+                        .height_range(160.0..=(avail.y - 160.0).max(200.0))
+                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
+                            egui::Margin {
+                                bottom: 8,
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                            },
+                        ))
+                        .show_inside(ui, |ui| {
+                            request_editor::render_request_editor(ui, app, palette);
+                        });
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(palette.bg_canvas).inner_margin(
+                            egui::Margin {
+                                top: 8,
+                                bottom: 0,
+                                left: 0,
+                                right: 0,
+                            },
+                        ))
+                        .show_inside(ui, |ui| {
+                            response_panel::render_response_panel(ui, app, palette);
+                        });
+                }
+            }
+        });
+
+    // Modals & Overlays
+    import_export_modal::render_import_modal(ctx, app, palette);
+    import_export_modal::render_export_modal(ctx, app, palette);
+    modals::render_environment_modal(ctx, app, palette);
+    modals::render_settings_modal(ctx, app, palette);
+    modals::render_command_palette(ctx, app, palette);
+    modals::render_runner_modal(ctx, app, palette);
+    modals::render_snippet_modal(ctx, app, palette);
+    modals::render_about_modal(ctx, app, palette);
+    modals::render_move_dialog(ctx, app, palette);
+    modals::render_move_collection_dialog(ctx, app, palette);
+    modals::render_unsaved_close_dialog(ctx, app, palette);
+    modals::render_small_dialogs(ctx, app, palette);
+
+    // Non-blocking toast notifications in bottom-right corner
+    render_toasts(ctx, app, palette);
+}
+
+enum TabBarAction {
+    Select(usize),
+    Close(usize),
+    CloseOthers(usize),
+    CloseRight(usize),
+    CloseLeft(usize),
+    CloseSaved,
+    CloseUnmodified,
+    CloseAllButPinned,
+    CloseAll,
+    TogglePin(usize),
+    Duplicate(usize),
+    NewTab,
+}
+
+fn render_tab_bar(ui: &mut egui::Ui, app: &mut AppController, palette: ThemePalette) {
+    let mut action: Option<TabBarAction> = None;
+    let tab_count = app.tabs.len();
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let scroll_to_active = app.scroll_active_tab;
+    let mut did_scroll = false;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let overflow_reserve = 56.0;
+        let scroll_max_w = (ui.available_width() - overflow_reserve).max(120.0);
+
+        ui.allocate_ui_with_layout(
+            vec2(scroll_max_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("request_tabs_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (idx, tab) in app.tabs.iter().enumerate() {
+                                let active = idx == app.active_tab_index;
+                                let has_right = idx + 1 < tab_count;
+                                let has_left = idx > 0;
+                                let has_others = tab_count > 1;
+                                let is_dirty = tab.is_dirty();
+                                let is_pinned = tab.is_pinned;
+
+                                let fill = if active {
+                                    palette.bg_surface
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let stroke = if active {
+                                    Stroke::new(1.0_f32, palette.border_strong)
+                                } else {
+                                    Stroke::new(
+                                        1.0_f32,
+                                        palette.border_subtle.linear_multiply(0.55),
+                                    )
+                                };
+                                let bg_slot = ui.painter().add(egui::Shape::Noop);
+                                let tab_inner = egui::Frame::NONE
+                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            if is_pinned {
+                                                icons::inline(
+                                                    ui,
+                                                    Icon::PinFilled,
+                                                    11.0,
+                                                    palette.accent,
+                                                );
+                                            }
+                                            sidebar::method_text(ui, &tab.request.method, palette);
+                                            let title = tab.display_title();
+                                            let lbl = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new(title).size(12.0).color(
+                                                            if active {
+                                                                palette.text_primary
+                                                            } else {
+                                                                palette.text_secondary
+                                                            },
+                                                        ),
+                                                    )
+                                                    .selectable(false)
+                                                    .sense(egui::Sense::click()),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            if lbl.clicked() {
+                                                action = Some(TabBarAction::Select(idx));
+                                            }
+                                            if lbl.middle_clicked() {
+                                                action = Some(TabBarAction::Close(idx));
+                                            }
+                                            if is_dirty {
+                                                let (dot_r, _) = ui.allocate_exact_size(
+                                                    vec2(8.0, 12.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(
+                                                    dot_r.center(),
+                                                    3.0,
+                                                    palette.warning,
+                                                );
+                                            }
+
+                                            // Reserve close button width to prevent layout jump on hover.
+                                            let approx_tab_hovered = pointer_pos.is_some_and(|p| {
+                                                ui.min_rect().expand2(vec2(14.0, 6.0)).contains(p)
+                                            });
+                                            if active || approx_tab_hovered {
+                                                if icons::button(
+                                                    ui,
+                                                    Icon::Close,
+                                                    15.0,
+                                                    palette.text_muted,
+                                                    palette.bg_hover,
+                                                    "Close tab (Ctrl+W)",
+                                                )
+                                                .clicked()
+                                                {
+                                                    action = Some(TabBarAction::Close(idx));
+                                                }
+                                            } else {
+                                                ui.allocate_exact_size(
+                                                    vec2(15.0, 15.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                            }
+                                            lbl
+                                        })
+                                        .inner
+                                    });
+
+                                let tab_rect = tab_inner.response.rect;
+                                if scroll_to_active && active {
+                                    ui.scroll_to_rect(tab_rect, None);
+                                    did_scroll = true;
+                                }
+                                let tab_hovered = pointer_pos.is_some_and(|p| tab_rect.contains(p));
+                                let actual_fill = if active {
+                                    fill
+                                } else if tab_hovered {
+                                    palette.bg_hover
+                                } else {
+                                    fill
+                                };
+                                let rect_shape = egui::epaint::RectShape::new(
+                                    tab_rect,
+                                    CornerRadius::same(6),
+                                    actual_fill,
+                                    stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().set(bg_slot, egui::Shape::Rect(rect_shape));
+                                if active {
+                                    // Crisp monochrome top accent line on active tab.
+                                    let bar = egui::Rect::from_min_max(
+                                        egui::pos2(tab_rect.left() + 6.0, tab_rect.top()),
+                                        egui::pos2(tab_rect.right() - 6.0, tab_rect.top() + 2.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        bar,
+                                        CornerRadius::same(1),
+                                        palette.accent,
+                                    );
+                                }
+
+                                let tab_resp = ui
+                                    .interact(
+                                        tab_rect,
+                                        ui.id().with(("tab_ctx", &tab.tab_id)),
+                                        egui::Sense::click(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if tab_resp.middle_clicked() {
+                                    action = Some(TabBarAction::Close(idx));
+                                } else if tab_resp.clicked() && action.is_none() {
+                                    action = Some(TabBarAction::Select(idx));
+                                }
+
+                                let tooltip = if is_dirty {
+                                    format!(
+                                        "{} (unsaved changes) — middle-click to close",
+                                        tab.display_title()
+                                    )
+                                } else if is_pinned {
+                                    format!("{} (pinned)", tab.display_title())
+                                } else {
+                                    format!("{} — middle-click to close", tab.display_title())
+                                };
+                                tab_resp.on_hover_text(tooltip).context_menu(|ui| {
+                                    if ui.button("Close    Ctrl+W").clicked() {
+                                        action = Some(TabBarAction::Close(idx));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(has_others, egui::Button::new("Close Others"))
+                                        .clicked()
+                                    {
+                                        action = Some(TabBarAction::CloseOthers(idx));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            has_right,
+                                            egui::Button::new("Close Tabs to the Right"),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(TabBarAction::CloseRight(idx));
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            has_left,
+                                            egui::Button::new("Close Tabs to the Left"),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(TabBarAction::CloseLeft(idx));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Close Saved Tabs").clicked() {
+                                        action = Some(TabBarAction::CloseSaved);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Close Unmodified").clicked() {
+                                        action = Some(TabBarAction::CloseUnmodified);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Close All but Pinned").clicked() {
+                                        action = Some(TabBarAction::CloseAllButPinned);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Close All    Ctrl+Shift+W").clicked() {
+                                        action = Some(TabBarAction::CloseAll);
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .button(if is_pinned { "Unpin Tab" } else { "Pin Tab" })
+                                        .clicked()
+                                    {
+                                        action = Some(TabBarAction::TogglePin(idx));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Duplicate Tab").clicked() {
+                                        action = Some(TabBarAction::Duplicate(idx));
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
+                            if icons::button(
+                                ui,
+                                Icon::Plus,
+                                24.0,
+                                palette.text_secondary,
+                                palette.bg_hover,
+                                "New Request (Ctrl+N)",
+                            )
+                            .clicked()
+                            {
+                                action = Some(TabBarAction::NewTab);
+                            }
+                        });
+                    });
+            },
+        );
+
+        // Always-accessible tab overflow / quick-switcher dropdown.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let overflow_resp = ui.menu_button(
+                RichText::new(format!("{tab_count} ▾"))
+                    .size(11.0)
+                    .monospace()
+                    .color(palette.text_secondary),
+                |ui| {
+                    ui.set_min_width(220.0);
+                    for (idx, tab) in app.tabs.iter().enumerate() {
+                        let is_act = idx == app.active_tab_index;
+                        let marker = if tab.is_dirty() {
+                            " •"
+                        } else if tab.is_pinned {
+                            " [pin]"
+                        } else {
+                            ""
+                        };
+                        ui.horizontal(|ui| {
+                            sidebar::method_text(ui, &tab.request.method, palette);
+                            let label = format!("{}{marker}", tab.display_title());
+                            if ui
+                                .selectable_label(is_act, label)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = Some(TabBarAction::Select(idx));
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    ui.separator();
+                    if ui.button("Close Unmodified").clicked() {
+                        action = Some(TabBarAction::CloseUnmodified);
+                        ui.close_menu();
+                    }
+                    if ui.button("Close All Tabs").clicked() {
+                        action = Some(TabBarAction::CloseAll);
+                        ui.close_menu();
+                    }
+                },
+            );
+            overflow_resp
+                .response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Open tabs switcher (Ctrl+Tab)");
+        });
+    });
+
+    if did_scroll {
+        app.scroll_active_tab = false;
+    }
+
+    if let Some(act) = action {
+        match act {
+            TabBarAction::Select(i) => {
+                app.active_tab_index = i;
+                app.scroll_active_tab = true;
+            }
+            TabBarAction::Close(i) => app.request_close_tab(i),
+            TabBarAction::CloseOthers(i) => app.request_close_others(i),
+            TabBarAction::CloseRight(i) => app.request_close_to_right(i),
+            TabBarAction::CloseLeft(i) => app.request_close_to_left(i),
+            TabBarAction::CloseSaved => app.request_close_saved(),
+            TabBarAction::CloseUnmodified => app.request_close_unmodified(),
+            TabBarAction::CloseAllButPinned => app.request_close_all_but_pinned(),
+            TabBarAction::CloseAll => app.request_close_all(),
+            TabBarAction::TogglePin(i) => app.toggle_tab_pin(i),
+            TabBarAction::Duplicate(i) => app.duplicate_tab(i),
+            TabBarAction::NewTab => app.open_new_tab(),
+        }
+    }
+}
+
+fn render_toasts(ctx: &egui::Context, app: &mut AppController, palette: ThemePalette) {
+    if app.toasts.is_empty() {
+        return;
+    }
+    let mut trigger_undo = false;
+    let can_undo = app.last_undo.is_some();
+
+    egui::Area::new(egui::Id::new("toast_area"))
+        .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-16.0, -36.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.vertical(|ui| {
+                for toast in app.toasts.iter().rev().take(3) {
+                    let (fg, bg) = match toast.kind {
+                        ToastKind::Success => (palette.success, palette.success_soft),
+                        ToastKind::Warning => (palette.warning, palette.warning_soft),
+                        ToastKind::Error => (palette.danger, palette.danger_soft),
+                        ToastKind::Info => (palette.accent, palette.accent_soft),
+                    };
+                    egui::Frame::NONE
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.5)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&toast.message)
+                                        .size(12.0)
+                                        .color(palette.text_primary),
+                                );
+                                if toast.undoable
+                                    && can_undo
+                                    && ui
+                                        .small_button(
+                                            RichText::new("Undo").strong().color(palette.accent),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("Undo last move (Ctrl+Z)")
+                                        .clicked()
+                                {
+                                    trigger_undo = true;
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+
+    if trigger_undo {
+        app.perform_undo();
+    }
+}
+
+fn handle_keyboard_shortcuts(ctx: &egui::Context, app: &mut AppController) {
+    let mut send = false;
+    let mut save = false;
+    let mut new_req = false;
+    let mut new_col = false;
+    let mut close_tab = false;
+    let mut close_all_tabs = false;
+    let mut next_tab = false;
+    let mut prev_tab = false;
+    let mut undo_move = false;
+    let mut cmd_palette = false;
+    let mut quick_open = false;
+    let mut open_settings = false;
+    let wants_text = ctx.wants_keyboard_input();
+
+    ctx.input_mut(|i| {
+        if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter) {
+            send = true;
+        }
+        if i.consume_key(egui::Modifiers::COMMAND, egui::Key::S) {
+            save = true;
+        }
+        if i.consume_key(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::N,
+        ) {
+            new_col = true;
+        } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::N) {
+            new_req = true;
+        }
+        if i.consume_key(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::W,
+        ) {
+            close_all_tabs = true;
+        } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::W) {
+            close_tab = true;
+        }
+        if i.consume_key(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Tab,
+        ) {
+            prev_tab = true;
+        } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab) {
+            next_tab = true;
+        }
+        if !wants_text && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) {
+            undo_move = true;
+        }
+        if i.consume_key(egui::Modifiers::COMMAND, egui::Key::K) {
+            cmd_palette = true;
+        }
+        if i.consume_key(egui::Modifiers::COMMAND, egui::Key::P) {
+            quick_open = true;
+        }
+        if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma) {
+            open_settings = true;
+        }
+    });
+
+    if send {
+        app.send_active_request(ctx);
+    }
+    if save {
+        app.save_active_request();
+    }
+    if new_req {
+        app.open_new_tab();
+    }
+    if new_col {
+        app.create_dialog = Some(CreateDialog::Collection {
+            name: String::new(),
+        });
+    }
+    if close_all_tabs {
+        app.request_close_all();
+    } else if close_tab {
+        let idx = app.active_tab_index;
+        app.request_close_tab(idx);
+    }
+    if next_tab {
+        app.cycle_tab(1);
+    } else if prev_tab {
+        app.cycle_tab(-1);
+    }
+    if undo_move {
+        app.perform_undo();
+    }
+    if cmd_palette {
+        app.open_palette(PaletteMode::Commands);
+    }
+    if quick_open {
+        app.open_palette(PaletteMode::QuickOpen);
+    }
+    if open_settings {
+        app.settings_modal.open = true;
+    }
+}

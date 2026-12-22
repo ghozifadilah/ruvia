@@ -1,0 +1,15 @@
+/target
+*.db
+*.db-wal
+*.db-shm
+*.db.bak.*
+*.key
+
+# Local prompts, design briefs, and private captures
+prompt*.md
+PRODUCT.md
+DESIGN.md
+*.har
+
+.DS_Store
+Thumbs.db
