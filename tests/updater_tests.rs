@@ -80,6 +80,11 @@ fn test_parse_release_selects_os_asset_and_validates_urls() {
                 "name": "Ruvia-0.2.0-linux-x64.tar.gz",
                 "browser_download_url": "https://github.com/ghozifadilah/ruvia/releases/download/v0.2.0/Ruvia-0.2.0-linux-x64.tar.gz",
                 "size": 17000000
+            },
+            {
+                "name": "Ruvia-0.2.0-macos-universal.dmg",
+                "browser_download_url": "https://github.com/ghozifadilah/ruvia/releases/download/v0.2.0/Ruvia-0.2.0-macos-universal.dmg",
+                "size": 19000000
             }
         ]
     })
@@ -107,6 +112,14 @@ fn test_parse_release_selects_os_asset_and_validates_urls() {
     match linux {
         UpdateCheckResult::UpdateAvailable { download_url, .. } => {
             assert!(download_url.ends_with("Ruvia-0.2.0-linux-x64.tar.gz"));
+        }
+        other => panic!("expected UpdateAvailable, got {other:?}"),
+    }
+
+    let macos = parse_github_release_json("0.1.0", &payload, "macos").expect("macos parse");
+    match macos {
+        UpdateCheckResult::UpdateAvailable { download_url, .. } => {
+            assert!(download_url.ends_with("Ruvia-0.2.0-macos-universal.dmg"));
         }
         other => panic!("expected UpdateAvailable, got {other:?}"),
     }

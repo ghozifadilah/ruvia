@@ -87,17 +87,27 @@ src/
 └── ui/                     # Theme tokens, vector icons, branding, layout & screens
 packaging/
 ├── windows/                # Inno Setup 6 installer (`ruvia.iss`) & build script
+├── macos/                  # Universal `.app` & `.dmg` packager (`build-dmg.sh`)
 └── linux/                  # Linux desktop entry (`ruvia.desktop`)
 .github/workflows/
-└── release.yml             # Automated Windows & Linux GitHub Release pipeline
+└── release.yml             # Automated Windows, macOS & Linux GitHub Release pipeline
 ```
 
 ## Download & Installation
 
 Pre-built packages are published on **[GitHub Releases](https://github.com/ghozifadilah/ruvia/releases)**:
-- **Windows 10/11 Installer:** `Ruvia-Setup-0.1.0-x64.exe` (includes both `ruvia.exe` and `ruvia-mcp.exe`, Start Menu shortcut, and optional Desktop shortcut)
-- **Windows Portable ZIP:** `Ruvia-0.1.0-win64-portable.zip` (pre-configured with `portable.flag` so all data stays inside `./data`)
-- **Linux x64 Archive:** `Ruvia-0.1.0-linux-x64.tar.gz`
+- **Windows 10/11 Installer:** `Ruvia-Setup-<ver>-x64.exe` (includes both `ruvia.exe` and `ruvia-mcp.exe`, Start Menu shortcut, and optional Desktop shortcut)
+- **Windows Portable ZIP:** `Ruvia-<ver>-win64-portable.zip` (pre-configured with `portable.flag` so all data stays inside `./data`)
+- **macOS Universal (Apple Silicon & Intel):** `Ruvia-<ver>-macos-universal.dmg` (drag `Ruvia.app` into **Applications**; includes `ruvia-mcp` inside the app bundle)
+  - *First launch (unsigned open-source build):* Right-click `Ruvia.app` → **Open**, or run `xattr -cr /Applications/Ruvia.app`.
+- **Linux x64 Archive:** `Ruvia-<ver>-linux-x64.tar.gz`
+
+To build the macOS DMG locally on macOS:
+
+```bash
+cargo build --release
+bash packaging/macos/build-dmg.sh 0.1.1
+```
 
 To build the Windows installer locally (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
