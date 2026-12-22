@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::core::collection::MoveItem;
 use crate::core::import_export::{ExportFormat, ImportBundle};
-use crate::core::request::{ApiRequest, HttpMethod};
+use crate::core::request::{ApiRequest, HttpMethod, KeyValuePair, MultipartField, RequestBody};
 use crate::core::response::ApiResponse;
 use crate::core::testing::CollectionRunSummary;
 use crate::errors::AppError;
@@ -67,10 +67,127 @@ pub struct Toast {
     pub undoable: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyKind {
+    None,
+    Json,
+    Text,
+    Xml,
+    Html,
+    FormUrlEncoded,
+    Multipart,
+    BinaryFile,
+}
+
+impl BodyKind {
+    pub const ALL: [Self; 8] = [
+        Self::None,
+        Self::Json,
+        Self::Text,
+        Self::Xml,
+        Self::Html,
+        Self::FormUrlEncoded,
+        Self::Multipart,
+        Self::BinaryFile,
+    ];
+
+    pub fn from_body(body: &RequestBody) -> Self {
+        match body {
+            RequestBody::None => Self::None,
+            RequestBody::Json(_) => Self::Json,
+            RequestBody::Text(_) => Self::Text,
+            RequestBody::Xml(_) => Self::Xml,
+            RequestBody::Html(_) => Self::Html,
+            RequestBody::FormUrlEncoded(_) => Self::FormUrlEncoded,
+            RequestBody::Multipart(_) => Self::Multipart,
+            RequestBody::BinaryFile { .. } => Self::BinaryFile,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Json => "JSON",
+            Self::Text => "Text",
+            Self::Xml => "XML",
+            Self::Html => "HTML",
+            Self::FormUrlEncoded => "Form",
+            Self::Multipart => "Multipart",
+            Self::BinaryFile => "Binary",
+        }
+    }
+}
+
+/// Per-tab cache preserving draft content for every body type while switching tabs.
+#[derive(Debug, Clone, Default)]
+pub struct BodyDraftCache {
+    pub json: String,
+    pub text: String,
+    pub xml: String,
+    pub html: String,
+    pub form_urlencoded: Vec<KeyValuePair>,
+    pub multipart: Vec<MultipartField>,
+    pub binary_path: String,
+    pub binary_content_type: Option<String>,
+}
+
+impl BodyDraftCache {
+    pub fn store(&mut self, body: &RequestBody) {
+        match body {
+            RequestBody::None => {}
+            RequestBody::Json(s) => self.json = s.clone(),
+            RequestBody::Text(s) => self.text = s.clone(),
+            RequestBody::Xml(s) => self.xml = s.clone(),
+            RequestBody::Html(s) => self.html = s.clone(),
+            RequestBody::FormUrlEncoded(items) => self.form_urlencoded = items.clone(),
+            RequestBody::Multipart(fields) => self.multipart = fields.clone(),
+            RequestBody::BinaryFile { path, content_type } => {
+                self.binary_path = path.clone();
+                self.binary_content_type = content_type.clone();
+            }
+        }
+    }
+
+    pub fn restore(&self, kind: BodyKind) -> RequestBody {
+        match kind {
+            BodyKind::None => RequestBody::None,
+            BodyKind::Json => RequestBody::Json(self.json.clone()),
+            BodyKind::Text => RequestBody::Text(self.text.clone()),
+            BodyKind::Xml => RequestBody::Xml(self.xml.clone()),
+            BodyKind::Html => RequestBody::Html(self.html.clone()),
+            BodyKind::FormUrlEncoded => RequestBody::FormUrlEncoded(self.form_urlencoded.clone()),
+            BodyKind::Multipart => RequestBody::Multipart(self.multipart.clone()),
+            BodyKind::BinaryFile => RequestBody::BinaryFile {
+                path: self.binary_path.clone(),
+                content_type: self.binary_content_type.clone(),
+            },
+        }
+    }
+
+    pub fn switch_body(&mut self, body: &mut RequestBody, target: BodyKind) {
+        self.store(body);
+        *body = self.restore(target);
+    }
+
+    pub fn has_content(&self, kind: BodyKind) -> bool {
+        match kind {
+            BodyKind::None => false,
+            BodyKind::Json => !self.json.is_empty(),
+            BodyKind::Text => !self.text.is_empty(),
+            BodyKind::Xml => !self.xml.is_empty(),
+            BodyKind::Html => !self.html.is_empty(),
+            BodyKind::FormUrlEncoded => !self.form_urlencoded.is_empty(),
+            BodyKind::Multipart => !self.multipart.is_empty(),
+            BodyKind::BinaryFile => !self.binary_path.is_empty(),
+        }
+    }
+}
+
 pub struct RequestTab {
     pub tab_id: String,
     pub request: ApiRequest,
     pub saved_snapshot: ApiRequest,
+    pub body_drafts: BodyDraftCache,
     pub response: Option<ApiResponse>,
     pub last_error: Option<AppError>,
     pub is_loading: bool,
@@ -95,10 +212,13 @@ pub struct RequestTab {
 impl RequestTab {
     pub fn new(request: ApiRequest) -> Self {
         let saved_snapshot = request.clone();
+        let mut body_drafts = BodyDraftCache::default();
+        body_drafts.store(&request.body);
         Self {
             tab_id: Uuid::new_v4().to_string(),
             request,
             saved_snapshot,
+            body_drafts,
             response: None,
             last_error: None,
             is_loading: false,

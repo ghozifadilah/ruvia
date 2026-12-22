@@ -645,125 +645,146 @@ fn render_tab_bar(ui: &mut egui::Ui, app: &mut AppController, palette: ThemePale
                                         palette.border_subtle.linear_multiply(0.55),
                                     )
                                 };
-                                let bg_slot = ui.painter().add(egui::Shape::Noop);
-                                let tab_inner = egui::Frame::NONE
-                                    .inner_margin(egui::Margin::symmetric(8, 4))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            if is_pinned {
-                                                icons::inline(
-                                                    ui,
-                                                    Icon::PinFilled,
-                                                    11.0,
-                                                    palette.accent,
-                                                );
-                                            }
-                                            sidebar::method_text(ui, &tab.request.method, palette);
-                                            let title = tab.display_title();
-                                            let lbl = ui
-                                                .add(
-                                                    egui::Label::new(
-                                                        RichText::new(title).size(12.0).color(
-                                                            if active {
-                                                                palette.text_primary
-                                                            } else {
-                                                                palette.text_secondary
-                                                            },
-                                                        ),
-                                                    )
-                                                    .selectable(false)
-                                                    .sense(egui::Sense::click()),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                            if lbl.clicked() {
-                                                action = Some(TabBarAction::Select(idx));
-                                            }
-                                            if lbl.middle_clicked() {
-                                                action = Some(TabBarAction::Close(idx));
-                                            }
-                                            if is_dirty {
-                                                let (dot_r, _) = ui.allocate_exact_size(
-                                                    vec2(8.0, 12.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                                ui.painter().circle_filled(
-                                                    dot_r.center(),
-                                                    3.0,
-                                                    palette.warning,
-                                                );
-                                            }
+                                let (close_rect, tab_rect) = ui
+                                    .push_id(&tab.tab_id, |ui| {
+                                        let bg_slot = ui.painter().add(egui::Shape::Noop);
+                                        let tab_inner = egui::Frame::NONE
+                                            .inner_margin(egui::Margin::symmetric(8, 4))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    if is_pinned {
+                                                        icons::inline(
+                                                            ui,
+                                                            Icon::PinFilled,
+                                                            11.0,
+                                                            palette.accent,
+                                                        );
+                                                    }
+                                                    sidebar::method_text(
+                                                        ui,
+                                                        &tab.request.method,
+                                                        palette,
+                                                    );
+                                                    let title = tab.display_title();
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(title).size(12.0).color(
+                                                                if active {
+                                                                    palette.text_primary
+                                                                } else {
+                                                                    palette.text_secondary
+                                                                },
+                                                            ),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                    if is_dirty {
+                                                        let (dot_r, _) = ui.allocate_exact_size(
+                                                            vec2(8.0, 12.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        ui.painter().circle_filled(
+                                                            dot_r.center(),
+                                                            3.0,
+                                                            palette.warning,
+                                                        );
+                                                    }
 
-                                            // Reserve close button width to prevent layout jump on hover.
-                                            let approx_tab_hovered = pointer_pos.is_some_and(|p| {
-                                                ui.min_rect().expand2(vec2(14.0, 6.0)).contains(p)
+                                                    // Reserve close button rect to prevent layout jump on hover.
+                                                    let (close_rect, _) = ui.allocate_exact_size(
+                                                        vec2(16.0, 16.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    close_rect
+                                                })
+                                                .inner
                                             });
-                                            if active || approx_tab_hovered {
-                                                if icons::button(
-                                                    ui,
-                                                    Icon::Close,
-                                                    15.0,
-                                                    palette.text_muted,
-                                                    palette.bg_hover,
-                                                    "Close tab (Ctrl+W)",
-                                                )
-                                                .clicked()
-                                                {
-                                                    action = Some(TabBarAction::Close(idx));
-                                                }
-                                            } else {
-                                                ui.allocate_exact_size(
-                                                    vec2(15.0, 15.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                            }
-                                            lbl
-                                        })
-                                        .inner
-                                    });
 
-                                let tab_rect = tab_inner.response.rect;
-                                if scroll_to_active && active {
-                                    ui.scroll_to_rect(tab_rect, None);
-                                    did_scroll = true;
-                                }
+                                        let tab_rect = tab_inner.response.rect;
+                                        if scroll_to_active && active {
+                                            ui.scroll_to_rect(tab_rect, None);
+                                            did_scroll = true;
+                                        }
+                                        let tab_hovered =
+                                            pointer_pos.is_some_and(|p| tab_rect.contains(p));
+                                        let actual_fill = if active {
+                                            fill
+                                        } else if tab_hovered {
+                                            palette.bg_hover
+                                        } else {
+                                            fill
+                                        };
+                                        let rect_shape = egui::epaint::RectShape::new(
+                                            tab_rect,
+                                            CornerRadius::same(6),
+                                            actual_fill,
+                                            stroke,
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        ui.painter().set(bg_slot, egui::Shape::Rect(rect_shape));
+                                        if active {
+                                            // Crisp monochrome top accent line on active tab.
+                                            let bar = egui::Rect::from_min_max(
+                                                egui::pos2(tab_rect.left() + 6.0, tab_rect.top()),
+                                                egui::pos2(
+                                                    tab_rect.right() - 6.0,
+                                                    tab_rect.top() + 2.0,
+                                                ),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bar,
+                                                CornerRadius::same(1),
+                                                palette.accent,
+                                            );
+                                        }
+                                        (tab_inner.inner, tab_rect)
+                                    })
+                                    .inner;
+
                                 let tab_hovered = pointer_pos.is_some_and(|p| tab_rect.contains(p));
-                                let actual_fill = if active {
-                                    fill
-                                } else if tab_hovered {
-                                    palette.bg_hover
-                                } else {
-                                    fill
-                                };
-                                let rect_shape = egui::epaint::RectShape::new(
-                                    tab_rect,
-                                    CornerRadius::same(6),
-                                    actual_fill,
-                                    stroke,
-                                    egui::StrokeKind::Inside,
-                                );
-                                ui.painter().set(bg_slot, egui::Shape::Rect(rect_shape));
-                                if active {
-                                    // Crisp monochrome top accent line on active tab.
-                                    let bar = egui::Rect::from_min_max(
-                                        egui::pos2(tab_rect.left() + 6.0, tab_rect.top()),
-                                        egui::pos2(tab_rect.right() - 6.0, tab_rect.top() + 2.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        bar,
-                                        CornerRadius::same(1),
-                                        palette.accent,
-                                    );
-                                }
-
                                 let tab_resp = ui
                                     .interact(
                                         tab_rect,
-                                        ui.id().with(("tab_ctx", &tab.tab_id)),
+                                        ui.id().with(("tab_body", &tab.tab_id)),
                                         egui::Sense::click(),
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if tab_resp.middle_clicked() {
+
+                                // Register close button AFTER tab_resp so it always sits on top in egui hit-testing.
+                                let mut close_clicked = false;
+                                if active || tab_hovered {
+                                    let close_resp = ui
+                                        .interact(
+                                            close_rect,
+                                            ui.id().with(("tab_close", &tab.tab_id)),
+                                            egui::Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("Close tab (Ctrl+W)");
+                                    if close_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            close_rect,
+                                            CornerRadius::same(4),
+                                            palette.danger_soft,
+                                        );
+                                    }
+                                    icons::paint(
+                                        ui.painter(),
+                                        close_rect.shrink(3.5),
+                                        Icon::Close,
+                                        if close_resp.hovered() {
+                                            palette.danger
+                                        } else {
+                                            palette.text_muted
+                                        },
+                                    );
+                                    if close_resp.clicked() {
+                                        close_clicked = true;
+                                    }
+                                }
+
+                                if close_clicked || tab_resp.middle_clicked() {
                                     action = Some(TabBarAction::Close(idx));
                                 } else if tab_resp.clicked() && action.is_none() {
                                     action = Some(TabBarAction::Select(idx));

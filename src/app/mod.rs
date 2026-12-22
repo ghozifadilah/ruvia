@@ -1839,6 +1839,7 @@ impl AppController {
                             if let Ok(Some(fresh)) = repo.get_request(&tab.request.id) {
                                 if fresh != tab.saved_snapshot {
                                     tab.request = fresh.clone();
+                                    tab.body_drafts.store(&tab.request.body);
                                     tab.saved_snapshot = fresh;
                                 }
                             }

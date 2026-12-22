@@ -1,6 +1,7 @@
+use ruvia::app::state::{BodyKind, RequestTab};
 use ruvia::app::AppController;
 use ruvia::core::collection::Collection;
-use ruvia::core::request::{ApiRequest, HttpMethod};
+use ruvia::core::request::{ApiRequest, HttpMethod, KeyValuePair, MultipartField, RequestBody};
 use ruvia::storage::Database;
 
 fn setup_controller_with_tabs() -> AppController {
@@ -105,4 +106,119 @@ fn close_left_others_and_neighbor_selection() {
     app.request_close_tab(0);
     assert_eq!(app.tabs.len(), 1);
     assert!(app.tabs[0].request.url.is_empty());
+}
+
+#[test]
+fn body_type_switching_preserves_drafts_across_all_variants() {
+    let mp_fields = vec![
+        MultipartField::text("bluetooth_address", "AF:20:1B:F9:2B:C8"),
+        MultipartField::file("avatar", "/tmp/avatar.png"),
+    ];
+    let mut req = ApiRequest::new(
+        "Store v2",
+        HttpMethod::Post,
+        "https://app.jeteconnect.id/api/jete_smart/store_v2",
+    );
+    req.body = RequestBody::Multipart(mp_fields.clone());
+
+    let mut tab = RequestTab::new(req);
+    assert!(!tab.is_dirty());
+    assert!(tab.body_drafts.has_content(BodyKind::Multipart));
+    assert!(!tab.body_drafts.has_content(BodyKind::FormUrlEncoded));
+
+    // Switch through Form -> HTML -> JSON -> XML -> Text -> Binary -> None while editing each.
+    let form_fields = vec![KeyValuePair::new("device_id", "KW360")];
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::FormUrlEncoded);
+    assert_eq!(tab.request.body, RequestBody::FormUrlEncoded(Vec::new()));
+    tab.request.body = RequestBody::FormUrlEncoded(form_fields.clone());
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Html);
+    tab.request.body = RequestBody::Html("<h1>Hello</h1>".to_string());
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Json);
+    tab.request.body = RequestBody::Json("{\"ok\":true}".to_string());
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Xml);
+    tab.request.body = RequestBody::Xml("<root/>".to_string());
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Text);
+    tab.request.body = RequestBody::Text("plain text".to_string());
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::BinaryFile);
+    tab.request.body = RequestBody::BinaryFile {
+        path: "C:\\data\\payload.bin".to_string(),
+        content_type: Some("application/octet-stream".to_string()),
+    };
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::None);
+    assert_eq!(tab.request.body, RequestBody::None);
+
+    // Every single variant must still report preserved content.
+    for kind in [
+        BodyKind::Multipart,
+        BodyKind::FormUrlEncoded,
+        BodyKind::Html,
+        BodyKind::Json,
+        BodyKind::Xml,
+        BodyKind::Text,
+        BodyKind::BinaryFile,
+    ] {
+        assert!(
+            tab.body_drafts.has_content(kind),
+            "expected preserved draft for {kind:?}"
+        );
+    }
+
+    // Returning to each variant restores the exact original payload (including field IDs).
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::FormUrlEncoded);
+    assert_eq!(tab.request.body, RequestBody::FormUrlEncoded(form_fields));
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Html);
+    assert_eq!(
+        tab.request.body,
+        RequestBody::Html("<h1>Hello</h1>".to_string())
+    );
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Json);
+    assert_eq!(
+        tab.request.body,
+        RequestBody::Json("{\"ok\":true}".to_string())
+    );
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Xml);
+    assert_eq!(tab.request.body, RequestBody::Xml("<root/>".to_string()));
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Text);
+    assert_eq!(
+        tab.request.body,
+        RequestBody::Text("plain text".to_string())
+    );
+
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::BinaryFile);
+    assert_eq!(
+        tab.request.body,
+        RequestBody::BinaryFile {
+            path: "C:\\data\\payload.bin".to_string(),
+            content_type: Some("application/octet-stream".to_string()),
+        }
+    );
+
+    // Returning to saved Multipart clears dirty flag cleanly.
+    tab.body_drafts
+        .switch_body(&mut tab.request.body, BodyKind::Multipart);
+    assert_eq!(tab.request.body, RequestBody::Multipart(mp_fields));
+    assert!(!tab.is_dirty());
 }

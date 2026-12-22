@@ -1,6 +1,6 @@
 use egui::{vec2, Align, Color32, CornerRadius, Layout, RichText, Stroke, Ui};
 
-use crate::app::state::RequestSubTab;
+use crate::app::state::{BodyDraftCache, BodyKind, RequestSubTab};
 use crate::app::AppController;
 use crate::config::SYNTAX_HIGHLIGHT_MAX_BYTES;
 use crate::core::environment::VariableResolver;
@@ -336,7 +336,9 @@ pub fn render_request_editor(ui: &mut Ui, app: &mut AppController, palette: Them
                 palette,
             ),
             RequestSubTab::Headers => render_headers_tab(ui, tab, &resolver, palette),
-            RequestSubTab::Body => render_body_tab(ui, &mut tab.request.body, palette),
+            RequestSubTab::Body => {
+                render_body_tab(ui, &mut tab.request.body, &mut tab.body_drafts, palette)
+            }
             RequestSubTab::Tests => render_tests_tab(ui, &mut tab.request.assertions, palette),
             RequestSubTab::Settings => render_settings_tab(ui, &mut tab.request, palette),
         });
@@ -844,29 +846,32 @@ fn render_auth_tab(
     }
 }
 
-fn render_body_tab(ui: &mut Ui, body: &mut RequestBody, palette: ThemePalette) {
+fn render_body_tab(
+    ui: &mut Ui,
+    body: &mut RequestBody,
+    drafts: &mut BodyDraftCache,
+    palette: ThemePalette,
+) {
+    // Mirror active edits into the per-tab draft cache so switching types never discards content.
+    drafts.store(body);
+    let active_kind = BodyKind::from_body(body);
+
     ui.horizontal_wrapped(|ui| {
-        let sel = |b: &RequestBody| std::mem::discriminant(b);
-        let choices: &[(&str, RequestBody)] = &[
-            ("None", RequestBody::None),
-            ("JSON", RequestBody::Json(String::new())),
-            ("Text", RequestBody::Text(String::new())),
-            ("XML", RequestBody::Xml(String::new())),
-            ("HTML", RequestBody::Html(String::new())),
-            ("Form", RequestBody::FormUrlEncoded(Vec::new())),
-            ("Multipart", RequestBody::Multipart(Vec::new())),
-            (
-                "Binary",
-                RequestBody::BinaryFile {
-                    path: String::new(),
-                    content_type: None,
-                },
-            ),
-        ];
-        for (label, template) in choices {
-            let active = sel(body) == sel(template);
-            if ui.selectable_label(active, *label).clicked() && !active {
-                *body = template.clone();
+        for kind in BodyKind::ALL {
+            let active = kind == active_kind;
+            let label = if !active && drafts.has_content(kind) {
+                format!("{} •", kind.label())
+            } else {
+                kind.label().to_string()
+            };
+            let btn = ui.selectable_label(active, label);
+            let btn = if !active && drafts.has_content(kind) {
+                btn.on_hover_text("Draft preserved — click to restore")
+            } else {
+                btn
+            };
+            if btn.clicked() && !active {
+                drafts.switch_body(body, kind);
             }
         }
     });
