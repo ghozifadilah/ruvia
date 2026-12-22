@@ -14,6 +14,10 @@
 
 **Ruvia** is a lightweight native desktop application (`egui`/`eframe` + `tokio` + `reqwest` + `rusqlite`) for designing, organizing, sending, inspecting, and testing HTTP APIs. No cloud account, no browser runtime, and no telemetry—everything stays on your machine with encrypted local secret storage.
 
+<p align="center">
+  <img src="assets/screenshot-dark.jpg" alt="Ruvia — Desktop Workspace (Obsidian & Chalk Dark Theme)" width="100%" />
+</p>
+
 ## Key Features
 
 - **Monochrome-First Dark & Light Themes**
