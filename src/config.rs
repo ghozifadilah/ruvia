@@ -7,6 +7,7 @@ pub const APP_ID: &str = "dev.ruvia.app";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_QUALIFIER: &str = "dev";
 pub const APP_ORGANIZATION: &str = "ruvia";
+pub const APP_REPOSITORY_URL: &str = "https://github.com/ghozifadilah/ruvia";
 
 /// Legacy identity constants kept solely for backward-compatible data migration.
 pub const LEGACY_APP_NAME: &str = "RustAPI Studio";

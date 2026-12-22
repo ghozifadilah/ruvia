@@ -48,6 +48,70 @@ pub struct ProxySettings {
     pub bypass: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpPermissions {
+    pub read: bool,
+    pub create: bool,
+    pub edit: bool,
+    pub execute: bool,
+    pub delete: bool,
+}
+
+impl Default for McpPermissions {
+    fn default() -> Self {
+        Self {
+            read: true,
+            create: false,
+            edit: false,
+            execute: false,
+            delete: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum McpConfirmationPolicy {
+    #[default]
+    AlwaysAsk,
+    AllowSafeMethods,
+    AllowAll,
+}
+
+impl McpConfirmationPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AlwaysAsk => "Always confirm",
+            Self::AllowSafeMethods => "Auto-allow GET / HEAD / OPTIONS",
+            Self::AllowAll => "Auto-allow all methods",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpSettings {
+    pub enabled: bool,
+    pub permissions: McpPermissions,
+    pub confirmation_policy: McpConfirmationPolicy,
+    pub allow_private_networks: bool,
+    pub max_response_bytes: usize,
+    pub default_timeout_ms: u64,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            permissions: McpPermissions::default(),
+            confirmation_policy: McpConfirmationPolicy::default(),
+            allow_private_networks: false,
+            max_response_bytes: 65_536,
+            default_timeout_ms: DEFAULT_TIMEOUT_MS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -62,6 +126,8 @@ pub struct AppSettings {
     pub persist_sensitive_history: bool,
     pub max_response_bytes: usize,
     pub proxy: ProxySettings,
+    #[serde(default)]
+    pub mcp: McpSettings,
     pub active_workspace_id: Option<String>,
     pub active_environment_id: Option<String>,
 }
@@ -80,6 +146,7 @@ impl Default for AppSettings {
             persist_sensitive_history: false,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             proxy: ProxySettings::default(),
+            mcp: McpSettings::default(),
             active_workspace_id: None,
             active_environment_id: None,
         }

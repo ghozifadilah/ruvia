@@ -12,6 +12,7 @@ use crate::core::request::{
 use crate::core::testing::AssertionRule;
 use crate::errors::AppError;
 use crate::history::HistoryEntry;
+use crate::mcp::McpActivityEntry;
 use crate::security::SecretStore;
 use crate::settings::AppSettings;
 
@@ -420,6 +421,29 @@ impl Repository {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_folder(&self, id: &str) -> Result<Option<Folder>, AppError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, collection_id, parent_folder_id, name, description, sort_order, created_at, updated_at
+             FROM folders WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(Folder {
+                    id: r.get(0)?,
+                    collection_id: r.get(1)?,
+                    parent_folder_id: r.get(2)?,
+                    name: r.get(3)?,
+                    description: r.get(4)?,
+                    sort_order: r.get(5)?,
+                    created_at: Self::parse_dt(&r.get::<_, String>(6)?),
+                    updated_at: Self::parse_dt(&r.get::<_, String>(7)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     pub fn upsert_folder(&self, folder: &Folder) -> Result<(), AppError> {
@@ -1298,5 +1322,255 @@ impl Repository {
         let conn = self.lock()?;
         let deleted = conn.execute("DELETE FROM history WHERE timestamp < ?1", params![cutoff])?;
         Ok(deleted)
+    }
+
+    // -------------------------------------------------------------------------
+    // Change Detection & Single-Item Lookups (used by MCP & live UI sync)
+    // -------------------------------------------------------------------------
+
+    /// Cheap SQLite integer incremented whenever another connection modifies the database.
+    pub fn data_version(&self) -> Result<i64, AppError> {
+        let conn = self.lock()?;
+        let version: i64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        Ok(version)
+    }
+
+    pub fn get_collection(&self, id: &str) -> Result<Option<Collection>, AppError> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                "SELECT id, workspace_id, name, description, variables_json, default_auth_json, default_headers_json, sort_order, created_at, updated_at
+                 FROM collections WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i32>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            ws_id,
+            name,
+            description,
+            vars_json,
+            auth_json,
+            headers_json,
+            sort_order,
+            c_at,
+            u_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let vars: Vec<Variable> = serde_json::from_str(&vars_json).unwrap_or_default();
+        let vars = self.decrypt_vars(vars)?;
+        let default_auth: Option<AuthConfig> =
+            auth_json.and_then(|s| serde_json::from_str(&s).ok());
+        let default_headers: Vec<KeyValuePair> =
+            serde_json::from_str(&headers_json).unwrap_or_default();
+        Ok(Some(Collection {
+            id,
+            workspace_id: ws_id,
+            name,
+            description,
+            variables: vars,
+            default_auth,
+            default_headers,
+            sort_order,
+            created_at: Self::parse_dt(&c_at),
+            updated_at: Self::parse_dt(&u_at),
+        }))
+    }
+
+    pub fn get_environment(&self, id: &str) -> Result<Option<Environment>, AppError> {
+        let conn = self.lock()?;
+        let env_row = conn
+            .query_row(
+                "SELECT id, workspace_id, name, created_at, updated_at
+                 FROM environments WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, ws_id, name, c_at, u_at)) = env_row else {
+            return Ok(None);
+        };
+        let mut var_stmt = conn.prepare(
+            "SELECT id, key, initial_value, current_value, description, is_secret, enabled
+             FROM environment_variables WHERE environment_id = ?1 ORDER BY sort_order ASC, key ASC",
+        )?;
+        let vars: Vec<Variable> = var_stmt
+            .query_map(params![id], |r| {
+                Ok(Variable {
+                    id: r.get(0)?,
+                    key: r.get(1)?,
+                    initial_value: r.get(2)?,
+                    current_value: r.get(3)?,
+                    description: r.get(4)?,
+                    is_secret: r.get::<_, i32>(5)? != 0,
+                    enabled: r.get::<_, i32>(6)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let vars = self.decrypt_vars(vars)?;
+        Ok(Some(Environment {
+            id,
+            workspace_id: ws_id,
+            name,
+            variables: vars,
+            created_at: Self::parse_dt(&c_at),
+            updated_at: Self::parse_dt(&u_at),
+        }))
+    }
+
+    pub fn list_history_for_request(
+        &self,
+        request_id: &str,
+        limit: usize,
+    ) -> Result<Vec<HistoryEntry>, AppError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, request_id, name, method, url,
+                    status_code, duration_ms, size_bytes, timestamp,
+                    request_snapshot_json, response_summary_json
+             FROM history WHERE request_id = ?1 ORDER BY timestamp DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![request_id, limit as i64], |r| {
+            let status: Option<i32> = r.get(6)?;
+            Ok(HistoryEntry {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                request_id: r.get(2)?,
+                name: r.get(3)?,
+                method: HttpMethod::parse(&r.get::<_, String>(4)?),
+                url: r.get(5)?,
+                status_code: status.map(|s| s as u16),
+                duration_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                size_bytes: r.get::<_, i64>(8)?.max(0) as usize,
+                timestamp: Self::parse_dt(&r.get::<_, String>(9)?),
+                request_snapshot_json: r.get(10)?,
+                response_summary_json: r.get(11)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn search_history(
+        &self,
+        workspace_id: &str,
+        query: Option<&str>,
+        method: Option<&str>,
+        status_code: Option<u16>,
+        limit: usize,
+    ) -> Result<Vec<HistoryEntry>, AppError> {
+        let all = self.list_history(workspace_id, 500)?;
+        let q = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let m = method
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_uppercase());
+
+        let filtered = all
+            .into_iter()
+            .filter(|entry| {
+                if let Some(ref q_str) = q {
+                    let name_hit = entry.name.to_ascii_lowercase().contains(q_str);
+                    let url_hit = entry.url.to_ascii_lowercase().contains(q_str);
+                    if !name_hit && !url_hit {
+                        return false;
+                    }
+                }
+                if let Some(ref m_str) = m {
+                    if !entry.method.as_str().eq_ignore_ascii_case(m_str) {
+                        return false;
+                    }
+                }
+                if let Some(code) = status_code {
+                    if entry.status_code != Some(code) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .take(limit)
+            .collect();
+        Ok(filtered)
+    }
+
+    // -------------------------------------------------------------------------
+    // MCP Activity Log
+    // -------------------------------------------------------------------------
+
+    pub fn record_mcp_activity(&self, entry: &McpActivityEntry) -> Result<(), AppError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO mcp_activity_log (id, timestamp, tool_name, status, summary, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                entry.id,
+                entry.timestamp.to_rfc3339(),
+                entry.tool_name,
+                entry.status,
+                entry.summary,
+                entry.duration_ms as i64,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM mcp_activity_log
+             WHERE id NOT IN (
+                 SELECT id FROM mcp_activity_log ORDER BY timestamp DESC LIMIT 500
+             )",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_mcp_activity(&self, limit: usize) -> Result<Vec<McpActivityEntry>, AppError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp, tool_name, status, summary, duration_ms
+             FROM mcp_activity_log ORDER BY timestamp DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(McpActivityEntry {
+                id: r.get(0)?,
+                timestamp: Self::parse_dt(&r.get::<_, String>(1)?),
+                tool_name: r.get(2)?,
+                status: r.get(3)?,
+                summary: r.get(4)?,
+                duration_ms: r.get::<_, i64>(5)?.max(0) as u64,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn clear_mcp_activity(&self) -> Result<(), AppError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM mcp_activity_log", [])?;
+        Ok(())
     }
 }

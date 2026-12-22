@@ -2,7 +2,7 @@ use egui::{vec2, Align, Color32, CornerRadius, Layout, RichText, Stroke, Ui};
 
 use crate::app::state::{ConfirmDeleteTarget, PaletteMode, SettingsTab, SnippetLang, ToastKind};
 use crate::app::AppController;
-use crate::config::{APP_NAME, APP_TAGLINE, APP_VERSION};
+use crate::config::{APP_NAME, APP_REPOSITORY_URL, APP_TAGLINE, APP_VERSION};
 use crate::core::collection::{DropTarget, MoveItem};
 use crate::core::environment::{Environment, Variable};
 use crate::core::import_export::curl::{
@@ -258,19 +258,26 @@ pub fn render_settings_modal(ctx: &egui::Context, app: &mut AppController, palet
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size(vec2(560.0, 400.0))
+        .default_size(vec2(680.0, 520.0))
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (t, label) in [
                     (SettingsTab::General, "Appearance"),
                     (SettingsTab::Network, "Network & Proxy"),
                     (SettingsTab::History, "History"),
+                    (SettingsTab::Integrations, "Integrations"),
                     (SettingsTab::Shortcuts, "Shortcuts"),
                     (SettingsTab::Privacy, "Privacy & Data"),
                     (SettingsTab::About, "About"),
                 ] {
-                    ui.selectable_value(&mut app.settings_modal.active_tab, t, label);
+                    if ui
+                        .selectable_value(&mut app.settings_modal.active_tab, t, label)
+                        .clicked()
+                        && t == SettingsTab::Integrations
+                    {
+                        app.refresh_mcp_activity_log();
+                    }
                 }
             });
             ui.separator();
@@ -379,6 +386,11 @@ pub fn render_settings_modal(ctx: &egui::Context, app: &mut AppController, palet
                             )
                             .changed();
                     });
+                }
+                SettingsTab::Integrations => {
+                    dirty |= crate::ui::screens::mcp_settings::render_integrations_tab(
+                        ui, ctx, app, palette,
+                    );
                 }
                 SettingsTab::Shortcuts => {
                     egui::Grid::new("shortcuts_grid")
@@ -505,6 +517,7 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
         ("toggle_theme", "Toggle Light / Dark Theme", ""),
         ("toggle_split", "Toggle Layout (Side-by-side / Stacked)", ""),
         ("settings", "Open Settings", "Ctrl+,"),
+        ("mcp_settings", "MCP Integration Settings", ""),
         ("about", "About Ruvia", ""),
         ("code", "Generate Code Snippet (cURL/Rust/JS/Python)", ""),
     ];
@@ -863,6 +876,11 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
                 }
             }
             "settings" => app.settings_modal.open = true,
+            "mcp_settings" => {
+                app.settings_modal.open = true;
+                app.settings_modal.active_tab = SettingsTab::Integrations;
+                app.refresh_mcp_activity_log();
+            }
             "about" => app.about_modal_open = true,
             "code" => app.snippet_modal.open = true,
             "close_tab" => app.request_close_tab(app.active_tab_index),
@@ -1331,6 +1349,15 @@ pub fn render_about_contents(ui: &mut Ui, app: &AppController, palette: ThemePal
             .size(11.5)
             .color(palette.text_secondary),
         );
+        ui.add_space(6.0);
+        ui.hyperlink_to(
+            RichText::new("GitHub · github.com/ghozifadilah/ruvia")
+                .size(11.5)
+                .color(palette.info),
+            APP_REPOSITORY_URL,
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(APP_REPOSITORY_URL);
         ui.add_space(8.0);
         if let Some(dir) = app.db.data_dir() {
             ui.label(

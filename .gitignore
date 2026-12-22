@@ -1,4 +1,6 @@
 /target
+/dist
+graphify-out/
 *.db
 *.db-wal
 *.db-shm
@@ -7,6 +9,7 @@
 
 # Local prompts, design briefs, and private captures
 prompt*.md
+*-spec.md
 PRODUCT.md
 DESIGN.md
 *.har

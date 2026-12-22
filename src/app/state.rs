@@ -213,6 +213,7 @@ pub enum SettingsTab {
     General,
     Network,
     History,
+    Integrations,
     Shortcuts,
     Privacy,
     About,

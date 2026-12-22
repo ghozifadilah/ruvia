@@ -3,6 +3,7 @@ pub mod config;
 pub mod core;
 pub mod errors;
 pub mod history;
+pub mod mcp;
 pub mod network;
 pub mod security;
 pub mod settings;

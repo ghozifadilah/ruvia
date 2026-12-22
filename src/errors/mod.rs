@@ -58,6 +58,9 @@ pub enum AppError {
 
     #[error("Not found: {0}")]
     NotFound(String),
+
+    #[error("Blocked by security policy: {0}")]
+    PolicyBlocked(String),
 }
 
 impl AppError {
@@ -113,6 +116,7 @@ impl AppError {
             }
             Self::Validation(msg) => format!("Validation error: {msg}"),
             Self::NotFound(msg) => format!("Item not found: {msg}"),
+            Self::PolicyBlocked(msg) => format!("Blocked by security policy: {msg}"),
         }
     }
 

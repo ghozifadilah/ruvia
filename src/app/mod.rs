@@ -28,6 +28,7 @@ use crate::core::import_export::{
 use crate::core::request::{ApiRequest, HttpMethod};
 use crate::core::testing::{CollectionRunItemResult, CollectionRunSummary};
 use crate::history::HistoryEntry;
+use crate::mcp::McpActivityEntry;
 use crate::network::HttpExecutor;
 use crate::settings::{AppSettings, ThemeMode};
 use crate::storage::Database;
@@ -82,6 +83,10 @@ pub struct AppController {
 
     pub toasts: Vec<Toast>,
     pub last_status_message: String,
+
+    pub last_db_data_version: i64,
+    pub last_db_poll: Instant,
+    pub mcp_activity_log: Vec<McpActivityEntry>,
 }
 
 impl AppController {
@@ -120,6 +125,8 @@ impl AppController {
         let history = repo
             .list_history(&active_workspace_id, 500)
             .unwrap_or_default();
+        let last_db_data_version = repo.data_version().unwrap_or(0);
+        let mcp_activity_log = repo.list_mcp_activity(100).unwrap_or_default();
 
         let initial_tab = RequestTab::new(ApiRequest::new_blank());
 
@@ -166,6 +173,9 @@ impl AppController {
             create_dialog: None,
             toasts: Vec::new(),
             last_status_message: "Ready".to_string(),
+            last_db_data_version,
+            last_db_poll: Instant::now(),
+            mcp_activity_log,
         })
     }
 
@@ -267,6 +277,22 @@ impl AppController {
         self.history = repo
             .list_history(&self.active_workspace_id, 500)
             .unwrap_or_default();
+        self.mcp_activity_log = repo.list_mcp_activity(100).unwrap_or_default();
+        self.last_db_data_version = repo.data_version().unwrap_or(self.last_db_data_version);
+    }
+
+    pub fn refresh_mcp_activity_log(&mut self) {
+        self.mcp_activity_log = self.db.repo().list_mcp_activity(100).unwrap_or_default();
+    }
+
+    pub fn clear_mcp_activity_log(&mut self) {
+        match self.db.repo().clear_mcp_activity() {
+            Ok(()) => {
+                self.mcp_activity_log.clear();
+                self.toast("Cleared MCP activity log", ToastKind::Success);
+            }
+            Err(e) => self.toast(e.user_message(), ToastKind::Error),
+        }
     }
 
     pub fn switch_workspace(&mut self, workspace_id: String) {
@@ -1749,6 +1775,29 @@ impl AppController {
             }
         }
         self.prune_toasts();
+
+        // Periodically detect external SQLite changes (e.g. from the `ruvia-mcp` STDIO server).
+        if self.last_db_poll.elapsed() >= Duration::from_millis(1500) {
+            self.last_db_poll = Instant::now();
+            let repo = self.db.repo();
+            if let Ok(ver) = repo.data_version() {
+                if ver != self.last_db_data_version {
+                    self.last_db_data_version = ver;
+                    self.reload_workspace_data();
+                    // Sync clean open tabs if their saved request changed externally; never clobber dirty edits.
+                    for tab in &mut self.tabs {
+                        if !tab.is_dirty() && tab.request.collection_id.is_some() {
+                            if let Ok(Some(fresh)) = repo.get_request(&tab.request.id) {
+                                if fresh != tab.saved_snapshot {
+                                    tab.request = fresh.clone();
+                                    tab.saved_snapshot = fresh;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -29,6 +29,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "003_collection_sort_order",
         sql: include_str!("003_collection_sort_order.sql"),
     },
+    Migration {
+        version: 4,
+        name: "004_mcp_activity_log",
+        sql: include_str!("004_mcp_activity_log.sql"),
+    },
 ];
 
 /// Apply all pending SQLite schema migrations, backing up existing database files first.

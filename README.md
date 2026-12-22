@@ -64,13 +64,16 @@
 
 ```text
 src/
-├── main.rs                 # Entry point, window options & icon setup
+├── main.rs                 # Desktop entry point, window options & icon setup
+├── bin/
+│   └── ruvia_mcp.rs        # Console STDIO MCP server binary (`ruvia-mcp`)
 ├── lib.rs                  # Library root
-├── config.rs               # Centralized app identity & defaults
+├── config.rs               # Centralized app identity, repo URL & defaults
 ├── errors/                 # Typed AppError with actionable user messages
 ├── security/               # AES-256-GCM SecretStore & log/header redaction
-├── settings/               # Theme, layout, proxy, history & network settings
+├── settings/               # Theme, layout, proxy, history, network & MCP settings
 ├── history/                # Request history model & secret sanitization
+├── mcp/                    # Transport-agnostic MCP service, 23 tools, policy & network guard
 ├── core/
 │   ├── collection/         # Workspace, Collection, Folder, MoveItem & validation
 │   ├── environment/        # 4-tier variable resolver (Request → Collection → Env → Global)
@@ -78,11 +81,31 @@ src/
 │   ├── response/           # Response model, cookies, content detection & search
 │   ├── testing/            # Declarative assertions & runner summary models
 │   └── import_export/      # HAR, Postman v2.1, OpenAPI 3.x, cURL & Native backup
-├── network/                # Async HttpExecutor, auth artifacts & proxy builder
-├── storage/                # Database handle, migrations (v1–v3) & repositories
-├── app/                    # AppController, state, undo & background event channel
+├── network/                # Async HttpExecutor, redirect-hop guard, auth & proxy builder
+├── storage/                # Database handle, migrations (v1–v4) & repositories
+├── app/                    # AppController, state, undo, live DB sync & event channel
 └── ui/                     # Theme tokens, vector icons, branding, layout & screens
+packaging/
+├── windows/                # Inno Setup 6 installer (`ruvia.iss`) & build script
+└── linux/                  # Linux desktop entry (`ruvia.desktop`)
+.github/workflows/
+└── release.yml             # Automated Windows & Linux GitHub Release pipeline
 ```
+
+## Download & Installation
+
+Pre-built packages are published on **[GitHub Releases](https://github.com/ghozifadilah/ruvia/releases)**:
+- **Windows 10/11 Installer:** `Ruvia-Setup-0.1.0-x64.exe` (includes both `ruvia.exe` and `ruvia-mcp.exe`, Start Menu shortcut, and optional Desktop shortcut)
+- **Windows Portable ZIP:** `Ruvia-0.1.0-win64-portable.zip` (pre-configured with `portable.flag` so all data stays inside `./data`)
+- **Linux x64 Archive:** `Ruvia-0.1.0-linux-x64.tar.gz`
+
+To build the Windows installer locally (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+
+```powershell
+.\packaging\windows\build-installer.ps1 -Version 0.1.0
+```
+
+Outputs are written to `dist/` (`Ruvia-Setup-0.1.0-x64.exe`, `Ruvia-0.1.0-win64-portable.zip`, and `SHA256SUMS.txt`).
 
 ## Prerequisites
 
@@ -152,9 +175,27 @@ On Windows, the release executable is generated at `target\release\ruvia.exe` wi
 
 ## Packaging
 
-- **Windows 10/11:** `cargo build --release` produces `target\release\ruvia.exe` (`windows_subsystem = "windows"`, icon embedded via `build.rs` + `winresource`).
+- **Windows 10/11:** `cargo build --release` produces `target\release\ruvia.exe` (`windows_subsystem = "windows"`, icon embedded via `build.rs` + `winresource`) and the companion console STDIO binary `target\release\ruvia-mcp.exe`.
 - **Linux:** Build with `cargo build --release` and install `packaging/linux/ruvia.desktop` alongside the binary and icon.
 - **macOS:** Build with `cargo build --release` and bundle inside `Ruvia.app`.
+
+## MCP Integration (Local STDIO)
+
+Ruvia includes an optional, **disabled-by-default**, local-first **Model Context Protocol (MCP)** server (`ruvia-mcp`) over **STDIO** (JSON-RPC 2.0) — no open TCP ports and no cloud dependency — exposing **23 tools** across workspaces, collections, **folders** (`create_folder`, `update_folder`, `move_folder`, `delete_folder`), requests, cURL import, environments, history, execution, and cancellation.
+
+1. Open **Settings → Integrations** (or run `MCP Integration Settings` from the Command Palette `Ctrl+K`).
+2. Toggle **Enable local MCP integration (STDIO)** and configure granular permissions (**Read**, **Create**, **Edit**, **Execute**, **Delete**).
+3. Copy the ready-to-use `mcpServers` JSON snippet into your AI client configuration:
+   - **Antigravity (`agy`):** `~/.gemini/config/mcp_config.json`
+   - **Claude Desktop:** `claude_desktop_config.json`
+   - **Cursor:** `.cursor/mcp.json`
+
+Safety guardrails enforced on every MCP call:
+- **Always-on secret redaction** across environments, requests, history, HTTP responses, error diagnostics, and the activity log.
+- **Execution confirmation policy** (`Always confirm` by default, `Auto-allow GET / HEAD / OPTIONS`, or `Auto-allow all methods` with warning).
+- **Network target guard** blocking loopback, RFC1918 private networks, link-local, and cloud metadata addresses on initial requests and every redirect hop unless explicitly enabled.
+- **Safe cURL parsing** (`create_request_from_curl`) as data only — never executes shell commands and never overwrites duplicate request names.
+- **Live SQLite sync** via `PRAGMA data_version` so requests created or modified by AI appear automatically in the Ruvia desktop app.
 
 ## Contributing
 

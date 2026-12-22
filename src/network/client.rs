@@ -3,7 +3,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE,
+    LOCATION, PROXY_AUTHORIZATION,
+};
 use reqwest::redirect::Policy;
 use reqwest::{multipart, Client, Method};
 use tokio::sync::oneshot;
@@ -14,6 +17,7 @@ use crate::core::request::{encode_query_component, RequestBody};
 use crate::core::response::{parse_set_cookie, ApiResponse};
 use crate::core::testing::evaluate_assertions;
 use crate::errors::AppError;
+use crate::mcp::network_guard::{validate_url_target, NetworkGuardPolicy};
 use crate::network::auth::build_auth_artifacts;
 use crate::network::proxy::build_proxy;
 use crate::security::redact_diagnostics;
@@ -34,6 +38,19 @@ impl HttpExecutor {
         resolved: ResolvedRequest,
         app_settings: AppSettings,
         cancel_rx: oneshot::Receiver<()>,
+    ) -> Result<ApiResponse, AppError> {
+        self.execute_with_network_policy(resolved, app_settings, cancel_rx, None)
+            .await
+    }
+
+    /// Execute a resolved HTTP request, optionally enforcing `NetworkGuardPolicy` on the initial
+    /// target URL and on every redirect hop.
+    pub async fn execute_with_network_policy(
+        &self,
+        resolved: ResolvedRequest,
+        app_settings: AppSettings,
+        cancel_rx: oneshot::Receiver<()>,
+        network_policy: Option<NetworkGuardPolicy>,
     ) -> Result<ApiResponse, AppError> {
         let req_settings = &resolved.original.settings;
         let timeout_ms = req_settings
@@ -86,10 +103,11 @@ impl HttpExecutor {
             .danger_accept_invalid_certs(!verify_tls)
             .cookie_store(req_settings.send_cookies);
 
-        let redirect_policy = if follow_redirects {
-            Policy::limited(max_redirects)
-        } else {
+        let manual_redirects = network_policy.is_some();
+        let redirect_policy = if manual_redirects || !follow_redirects {
             Policy::none()
+        } else {
+            Policy::limited(max_redirects)
         };
         builder = builder.redirect(redirect_policy);
 
@@ -143,121 +161,14 @@ impl HttpExecutor {
             }
         }
 
-        let mut req_builder = client
-            .request(method, parsed_url.clone())
-            .headers(header_map);
-
-        match &resolved.body {
-            RequestBody::None => {}
-            RequestBody::Json(text) => {
-                if !explicit_content_type {
-                    req_builder = req_builder.header(CONTENT_TYPE, "application/json");
-                }
-                req_builder = req_builder.body(text.clone());
-            }
-            RequestBody::Text(text) => {
-                if !explicit_content_type {
-                    req_builder = req_builder.header(CONTENT_TYPE, "text/plain");
-                }
-                req_builder = req_builder.body(text.clone());
-            }
-            RequestBody::Xml(text) => {
-                if !explicit_content_type {
-                    req_builder = req_builder.header(CONTENT_TYPE, "application/xml");
-                }
-                req_builder = req_builder.body(text.clone());
-            }
-            RequestBody::Html(text) => {
-                if !explicit_content_type {
-                    req_builder = req_builder.header(CONTENT_TYPE, "text/html");
-                }
-                req_builder = req_builder.body(text.clone());
-            }
-            RequestBody::FormUrlEncoded(items) => {
-                let encoded = items
-                    .iter()
-                    .filter(|i| i.enabled && !i.key.is_empty())
-                    .map(|i| {
-                        format!(
-                            "{}={}",
-                            encode_query_component(&i.key, false),
-                            encode_query_component(&i.value, false)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("&");
-                if !explicit_content_type {
-                    req_builder =
-                        req_builder.header(CONTENT_TYPE, "application/x-www-form-urlencoded");
-                }
-                req_builder = req_builder.body(encoded);
-            }
-            RequestBody::Multipart(fields) => {
-                let mut form = multipart::Form::new();
-                for f in fields {
-                    if !f.enabled || f.key.is_empty() {
-                        continue;
-                    }
-                    if f.is_file {
-                        let path_str = f.file_path.as_deref().unwrap_or("").trim();
-                        if path_str.is_empty() {
-                            return Err(AppError::Validation(format!(
-                                "multipart file field '{}' has no file selected",
-                                f.key
-                            )));
-                        }
-                        let path = Path::new(path_str);
-                        let bytes = tokio::fs::read(path).await.map_err(|e| {
-                            AppError::Io(format!("failed to read multipart file '{path_str}': {e}"))
-                        })?;
-                        let file_name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("file")
-                            .to_string();
-                        let mut part = multipart::Part::bytes(bytes).file_name(file_name);
-                        if let Some(ct) = f.content_type.as_deref() {
-                            if !ct.trim().is_empty() {
-                                part = part.mime_str(ct.trim()).map_err(|e| {
-                                    AppError::Validation(format!(
-                                        "invalid MIME type '{ct}' for field '{}': {e}",
-                                        f.key
-                                    ))
-                                })?;
-                            }
-                        }
-                        form = form.part(f.key.clone(), part);
-                    } else {
-                        form = form.text(f.key.clone(), f.value.clone());
-                    }
-                }
-                req_builder = req_builder.multipart(form);
-            }
-            RequestBody::BinaryFile { path, content_type } => {
-                let trimmed = path.trim();
-                if trimmed.is_empty() {
-                    return Err(AppError::Validation(
-                        "no file selected for binary request body".to_string(),
-                    ));
-                }
-                let bytes = tokio::fs::read(trimmed).await.map_err(|e| {
-                    AppError::Io(format!("failed to read binary body file '{trimmed}': {e}"))
-                })?;
-                if !explicit_content_type {
-                    let ct = content_type
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("application/octet-stream");
-                    req_builder = req_builder.header(CONTENT_TYPE, ct);
-                }
-                req_builder = req_builder.body(bytes);
-            }
-        }
+        let prepared_body =
+            prepare_body(&resolved.body, explicit_content_type, &mut header_map).await?;
 
         debug!(
             method = %resolved.original.method,
             host = %parsed_url.host_str().unwrap_or(""),
             verify_tls,
+            manual_redirects,
             "Sending HTTP request"
         );
 
@@ -265,18 +176,112 @@ impl HttpExecutor {
         let initial_url_str = parsed_url.to_string();
 
         let send_future = async move {
-            let response = req_builder.send().await.map_err(|e| {
-                map_reqwest_error(e, timeout_ms, max_redirects, &resolved.secret_values)
-            })?;
+            let (response, redirect_chain) = if let Some(policy) = network_policy {
+                let mut current_url = parsed_url;
+                let mut current_method = method;
+                let mut current_headers = header_map;
+                let mut current_body = prepared_body;
+                let mut chain = vec![current_url.to_string()];
+                let mut followed = 0usize;
+
+                let final_resp = loop {
+                    validate_url_target(&current_url, &policy).await?;
+                    let mut req_builder = client
+                        .request(current_method.clone(), current_url.clone())
+                        .headers(current_headers.clone());
+                    req_builder = attach_body(req_builder, &current_body)?;
+                    let resp = req_builder.send().await.map_err(|e| {
+                        map_reqwest_error(e, timeout_ms, max_redirects, &resolved.secret_values)
+                    })?;
+
+                    let status_code = resp.status().as_u16();
+                    let is_redirect = matches!(status_code, 301 | 302 | 303 | 307 | 308);
+                    let location_header = resp
+                        .headers()
+                        .get(LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+
+                    if follow_redirects && is_redirect {
+                        if let Some(loc) = location_header {
+                            if followed >= max_redirects {
+                                return Err(AppError::RedirectLimit(max_redirects));
+                            }
+                            let next_url = current_url.join(&loc).map_err(|e| {
+                                AppError::InvalidUrl(redact_diagnostics(
+                                    &format!("invalid redirect location '{loc}': {e}"),
+                                    &resolved.secret_values,
+                                ))
+                            })?;
+                            if !matches!(next_url.scheme(), "http" | "https") {
+                                return Err(AppError::InvalidUrl(format!(
+                                    "unsupported redirect URL scheme '{}'",
+                                    next_url.scheme()
+                                )));
+                            }
+                            // Validate destination before following redirect.
+                            validate_url_target(&next_url, &policy).await?;
+
+                            let same_origin = (
+                                current_url.scheme(),
+                                current_url.host_str(),
+                                current_url.port_or_known_default(),
+                            ) == (
+                                next_url.scheme(),
+                                next_url.host_str(),
+                                next_url.port_or_known_default(),
+                            );
+                            if !same_origin {
+                                current_headers.remove(AUTHORIZATION);
+                                current_headers.remove(PROXY_AUTHORIZATION);
+                                current_headers.remove(COOKIE);
+                            }
+
+                            if status_code == 303
+                                || (matches!(status_code, 301 | 302)
+                                    && current_method == Method::POST)
+                            {
+                                current_method = Method::GET;
+                                current_body = PreparedBody::None;
+                                current_headers.remove(CONTENT_TYPE);
+                                current_headers.remove(CONTENT_LENGTH);
+                            }
+
+                            chain.push(next_url.to_string());
+                            current_url = next_url;
+                            followed += 1;
+                            continue;
+                        }
+                    }
+
+                    break resp;
+                };
+
+                if chain.len() == 1 {
+                    chain.clear();
+                }
+                (final_resp, chain)
+            } else {
+                let mut req_builder = client
+                    .request(method, parsed_url.clone())
+                    .headers(header_map);
+                req_builder = attach_body(req_builder, &prepared_body)?;
+                let resp = req_builder.send().await.map_err(|e| {
+                    map_reqwest_error(e, timeout_ms, max_redirects, &resolved.secret_values)
+                })?;
+                let effective = resp.url().to_string();
+                let mut chain = Vec::new();
+                if effective != initial_url_str {
+                    chain.push(initial_url_str);
+                    chain.push(effective);
+                }
+                (resp, chain)
+            };
+
             let status = response.status();
             let status_code = status.as_u16();
             let status_text = status.canonical_reason().unwrap_or("").to_string();
             let effective_url = response.url().to_string();
-            let mut redirect_chain = Vec::new();
-            if effective_url != initial_url_str {
-                redirect_chain.push(initial_url_str);
-                redirect_chain.push(effective_url.clone());
-            }
 
             let mut headers = Vec::new();
             let mut cookies = Vec::new();
@@ -339,6 +344,164 @@ impl HttpExecutor {
                 warn!("HTTP request cancelled by user");
                 Err(AppError::Cancelled)
             }
+        }
+    }
+}
+
+enum PreparedBody {
+    None,
+    Bytes(Vec<u8>),
+    Multipart(Vec<PreparedMultipartField>),
+}
+
+struct PreparedMultipartField {
+    key: String,
+    value: String,
+    file_data: Option<(Vec<u8>, String)>,
+    content_type: Option<String>,
+}
+
+async fn prepare_body(
+    body: &RequestBody,
+    explicit_content_type: bool,
+    headers: &mut HeaderMap,
+) -> Result<PreparedBody, AppError> {
+    match body {
+        RequestBody::None => Ok(PreparedBody::None),
+        RequestBody::Json(text) => {
+            if !explicit_content_type {
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            }
+            Ok(PreparedBody::Bytes(text.as_bytes().to_vec()))
+        }
+        RequestBody::Text(text) => {
+            if !explicit_content_type {
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            }
+            Ok(PreparedBody::Bytes(text.as_bytes().to_vec()))
+        }
+        RequestBody::Xml(text) => {
+            if !explicit_content_type {
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/xml"));
+            }
+            Ok(PreparedBody::Bytes(text.as_bytes().to_vec()))
+        }
+        RequestBody::Html(text) => {
+            if !explicit_content_type {
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            }
+            Ok(PreparedBody::Bytes(text.as_bytes().to_vec()))
+        }
+        RequestBody::FormUrlEncoded(items) => {
+            let encoded = items
+                .iter()
+                .filter(|i| i.enabled && !i.key.is_empty())
+                .map(|i| {
+                    format!(
+                        "{}={}",
+                        encode_query_component(&i.key, false),
+                        encode_query_component(&i.value, false)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            if !explicit_content_type {
+                headers.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/x-www-form-urlencoded"),
+                );
+            }
+            Ok(PreparedBody::Bytes(encoded.into_bytes()))
+        }
+        RequestBody::Multipart(fields) => {
+            let mut prepared = Vec::new();
+            for f in fields {
+                if !f.enabled || f.key.is_empty() {
+                    continue;
+                }
+                let file_data = if f.is_file {
+                    let path_str = f.file_path.as_deref().unwrap_or("").trim();
+                    if path_str.is_empty() {
+                        return Err(AppError::Validation(format!(
+                            "multipart file field '{}' has no file selected",
+                            f.key
+                        )));
+                    }
+                    let path = Path::new(path_str);
+                    let bytes = tokio::fs::read(path).await.map_err(|e| {
+                        AppError::Io(format!("failed to read multipart file '{path_str}': {e}"))
+                    })?;
+                    let file_name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    Some((bytes, file_name))
+                } else {
+                    None
+                };
+                prepared.push(PreparedMultipartField {
+                    key: f.key.clone(),
+                    value: f.value.clone(),
+                    file_data,
+                    content_type: f.content_type.clone(),
+                });
+            }
+            Ok(PreparedBody::Multipart(prepared))
+        }
+        RequestBody::BinaryFile { path, content_type } => {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::Validation(
+                    "no file selected for binary request body".to_string(),
+                ));
+            }
+            let bytes = tokio::fs::read(trimmed).await.map_err(|e| {
+                AppError::Io(format!("failed to read binary body file '{trimmed}': {e}"))
+            })?;
+            if !explicit_content_type {
+                let ct = content_type
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("application/octet-stream");
+                if let Ok(hv) = HeaderValue::from_str(ct) {
+                    headers.insert(CONTENT_TYPE, hv);
+                }
+            }
+            Ok(PreparedBody::Bytes(bytes))
+        }
+    }
+}
+
+fn attach_body(
+    req_builder: reqwest::RequestBuilder,
+    body: &PreparedBody,
+) -> Result<reqwest::RequestBuilder, AppError> {
+    match body {
+        PreparedBody::None => Ok(req_builder),
+        PreparedBody::Bytes(bytes) => Ok(req_builder.body(bytes.clone())),
+        PreparedBody::Multipart(fields) => {
+            let mut form = multipart::Form::new();
+            for f in fields {
+                if let Some((ref bytes, ref file_name)) = f.file_data {
+                    let mut part =
+                        multipart::Part::bytes(bytes.clone()).file_name(file_name.clone());
+                    if let Some(ct) = f.content_type.as_deref() {
+                        if !ct.trim().is_empty() {
+                            part = part.mime_str(ct.trim()).map_err(|e| {
+                                AppError::Validation(format!(
+                                    "invalid MIME type '{ct}' for field '{}': {e}",
+                                    f.key
+                                ))
+                            })?;
+                        }
+                    }
+                    form = form.part(f.key.clone(), part);
+                } else {
+                    form = form.text(f.key.clone(), f.value.clone());
+                }
+            }
+            Ok(req_builder.multipart(form))
         }
     }
 }

@@ -13,11 +13,15 @@ path = "src/lib.rs"
 name = "ruvia"
 path = "src/main.rs"
 
+[[bin]]
+name = "ruvia-mcp"
+path = "src/bin/ruvia_mcp.rs"
+
 [dependencies]
 eframe = "0.31"
 egui = "0.31"
 egui_extras = { version = "0.31", features = ["image"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util", "io-std"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "cookies", "gzip", "brotli", "deflate", "stream"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
