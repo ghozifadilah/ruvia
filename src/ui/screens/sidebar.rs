@@ -283,6 +283,7 @@ fn render_flows_list(ui: &mut Ui, app: &mut AppController, palette: ThemePalette
             if ui
                 .small_button(RichText::new("Import").size(10.5).color(palette.text_muted))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Import native .ruviaflow package")
                 .clicked()
             {
                 import_flow = true;
@@ -434,7 +435,7 @@ fn render_flows_list(ui: &mut Ui, app: &mut AppController, palette: ThemePalette
                             duplicate_id = Some(flow.id.clone());
                             ui.close_menu();
                         }
-                        if ui.button("Export JSON...").clicked() {
+                        if ui.button("Export Flow (.ruviaflow)...").clicked() {
                             export_id = Some(flow.id.clone());
                             ui.close_menu();
                         }

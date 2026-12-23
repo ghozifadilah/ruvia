@@ -14,28 +14,28 @@ pub const GITHUB_LATEST_RELEASE_API_URL: &str =
 /// Highlights displayed inside the post-update "What's New" dialog.
 pub const WHATS_NEW_HIGHLIGHTS: &[(&str, &str)] = &[
     (
+        "Preserve Original JSON Key Order",
+        "Pretty and Tree response views now preserve exact server key order instead of sorting keys alphabetically, and Flow Raw view shows unmodified wire JSON.",
+    ),
+    (
+        "Flow Export Menu Clarity",
+        "Updated sidebar Flow context menu label from 'Export JSON...' to 'Export Flow (.ruviaflow)...' to match the native package wizard.",
+    ),
+    (
         "Request Flow Builder (Visual Multi-Step API Workflows)",
-        "Chain saved or custom requests on an interactive node canvas with conditional branching, assertions, variable extraction, and isolated per-run execution.",
+        "Chain saved or custom requests on an interactive node canvas with conditional branching, assertions, variable extraction, datasets, Setup/Teardown, live debugging, and isolated per-run execution.",
     ),
     (
         "Flow-Local Request & Header Overrides",
         "Customize method, URL, headers, query params, auth, and body directly inside a Flow without modifying the original request in your Collection.",
     ),
     (
-        "1-Click Variable & Assertion Picker from API Responses",
-        "Explore responses in the interactive JSON Tree (+ Extract) or Headers tab and add variables or assertions with a single click.",
-    ),
-    (
-        "Datasets, Iterations, Setup/Teardown & Live Debugger",
-        "Run CSV/JSON datasets with strict per-row isolation, automatic Setup/Teardown cleanup with safety guards, JSON Schema & performance assertions, and breakpoint step-debugging.",
-    ),
-    (
-        "Persistent Reports, Comparison & Native .ruviaflow Packages",
-        "Search and compare Flow test reports side-by-side (A vs B), and share sanitized flows safely via native .ruviaflow export/import wizards.",
+        "1-Click Variable & Assertion Picker",
+        "Click + Var or + Assert directly on JSON Tree or Headers rows, or use Quick Pick from Last Response in the Inspector.",
     ),
     (
         "Local STDIO MCP Server (32 Tools)",
-        "Expanded with 9 Flow tools (`list_flows`, `get_flow`, `create_flow`, `update_flow`, `delete_flow`, `validate_flow`, `run_flow`, `list_flow_runs`, `get_flow_run`) and always-on secret redaction.",
+        "Full collection, folder, request, execution, and Request Flow management with always-on secret redaction.",
     ),
 ];
 

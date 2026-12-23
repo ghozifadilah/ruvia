@@ -1,236 +1,165 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Ruvia — API Development Workspace" width="380" />
+  <img src="assets/banner.png" alt="Ruvia — API Development Workspace" width="320" />
 </p>
 
 <h1 align="center">Ruvia</h1>
 
 <p align="center">
-  A fast, local-first, cross-platform HTTP API client and development workspace built in pure Rust.
+  Fast, local-first, cross-platform HTTP API client &amp; visual flow workspace built in pure Rust.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ghozifadilah/ruvia/releases">Releases</a> ·
+  <a href="#request-flow-builder">Flow Builder</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#mcp-integration">MCP</a> ·
+  <a href="#development">Development</a>
 </p>
 
 ---
 
-## Overview
-
-**Ruvia** is a lightweight native desktop application (`egui`/`eframe` + `tokio` + `reqwest` + `rusqlite`) for designing, organizing, sending, inspecting, and testing HTTP APIs. No cloud account, no browser runtime, and no telemetry—everything stays on your machine with encrypted local secret storage.
+**Ruvia** is a native desktop app (`egui`/`eframe` + `tokio` + `reqwest` + `rusqlite`) for designing, testing, and automating HTTP APIs. No cloud account, no Electron, no telemetry — all data stays local with **AES-256-GCM** secret encryption.
 
 <p align="center">
-  <img src="assets/screenshot-dark.jpg" alt="Ruvia — Desktop Workspace (Obsidian & Chalk Dark Theme)" width="100%" />
+  <img src="assets/screenshot-dark.jpg" alt="Ruvia Desktop Workspace (Dark Theme)" width="100%" />
 </p>
 
 ## Request Flow Builder
 
-Design, test, debug, and automate multi-step API workflows visually on an interactive node canvas — completely local-first, reusing Ruvia's core `HttpExecutor`, `VariableResolver`, and AES-256-GCM secret store.
+Chain multi-step API workflows on an interactive node canvas with conditional branching, assertions, debugging, and datasets.
 
 <p align="center">
-  <img src="assets/ruvia-flow.png" alt="Ruvia — Request Flow Builder Canvas, Conditional Branching & Live Run Results" width="100%" />
+  <img src="assets/ruvia-flow.png" alt="Ruvia Request Flow Builder" width="100%" />
 </p>
 
-- **Visual Node Canvas & Conditional Branching:** Connect `Start`, `Request`, `Condition` (`True` / `False` branches), and `End` (`Success` / `Failure`) nodes with zoom, pan, fit, auto-layout, minimap, undo/redo, and pre-run graph/cycle validation.
-- **Flow-Local Request & Header Overrides:** Override HTTP method, URL, headers (merge or replace), query params, auth, and body strictly inside a Flow — or build custom Flow-only requests — **without ever modifying saved requests in your Collections**.
-- **1-Click Variable & Assertion Extraction:** Browse any node response in the interactive **JSON Tree (`+ Extract`)** or **Headers** view and click `+ Var` / `+ Assert` on any field (or use **Quick Pick from Last Response** in the Inspector).
-- **Test Data / Dataset & Iteration Runner:** Run manual tables or import **CSV** / **JSON** datasets with column-to-variable mapping, type validation, strict per-iteration variable isolation, bounded repeat modes, and configurable delays.
-- **Setup & Teardown Lifecycle:** Deterministic `Setup → Main Flow → Teardown → Final Report` lifecycle that attempts cleanup even on main-flow failures, with `require_created_var` safety guards and Dry-Run Preview.
-- **JSON Schema & Performance Assertions:** Strict pure-Rust JSON Schema validation (`Draft 2020-12 / Draft-07` core subset, zero coercion) plus `ResponseTimeLessThan`, `ResponseSizeLessThan`, and `TotalFlowDurationLessThan` performance thresholds reported separately from HTTP/Business assertions.
-- **Live Flow Debugger:** Set breakpoints (`Before`, `After`, `On Failure`, `On Assertion Failure`), pause/continue/step/soft-stop/hard-stop, and inspect redacted resolved requests and live runtime variables.
-- **Persistent Test Reports & Native `.ruviaflow` Packages:** Filterable run history with side-by-side **Report A vs B** comparison, optional body retention (off by default), and native `.ruviaflow` export/import wizards that strip secrets and safely remap UUIDs.
-
-## Key Features
-
-- **Monochrome-First Dark & Light Themes**
-  - Switch instantly between **Obsidian & Chalk (Dark)**, **Crisp Paper (Light)**, and **System** themes from the header bar or Settings.
-  - High-contrast interaction states verified against WCAG AA (>= 4.5:1) across normal, hovered, selected, focused, drag-source, and drop-target rows.
-  - Resizable sidebar and side-by-side or stacked editor/response layouts.
-- **Full HTTP Request Builder**
-  - Methods: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`, and custom methods.
-  - Query parameters with automatic URL sync, percent-encoding, repeated key preservation, and `{{variable}}` templates.
-  - Headers table, bulk editor, common header suggestions, and effective header preview.
-  - Authentication: No Auth, Bearer Token, Basic Auth, API Key (header or query), OAuth 2.0, and Custom Header—masked by default with reveal toggle.
-  - Request bodies: None, JSON (with live validation, formatting, and syntax highlighting safe for large payloads), Text, XML, HTML, URL-encoded Form, Multipart Form (text & file uploads), and Binary File upload.
-  - Per-request timeout, redirect handling, TLS verification toggle (with explicit warning when disabled), proxy settings, and cookie jar support.
-- **Async Execution & Response Inspector**
-  - Non-blocking `tokio` + `reqwest` (Rustls) execution with mid-flight cancellation and streaming response size caps.
-  - Inline status pill, duration (`ms`), size, and duration bar.
-  - Views: **Pretty**, collapsible JSON **Tree** (copy value / copy path), **Raw**, safe **Preview** (images rendered safely; HTML source-only, never executed), **Headers**, **Cookies**, and **Tests**.
-  - Search within response, wrap toggle, copy as cURL, and save response body to disk.
-- **Organization: Collections, Favorites, Pins & Drag-and-Drop**
-  - Multiple workspaces, collections, and arbitrarily nested folders.
-  - Independent **Favorites** (star bookmark + sidebar section + filter toggle) and **Pinned** (quick-access sidebar section) persisted in SQLite.
-  - Drag and drop **requests**, **folders** (preserving nested contents and IDs), and **collections** (reordering within a workspace), complete with auto-scroll, hover-to-expand collapsed folders, cycle protection, valid/invalid drop indicators, and inline **Undo (`Ctrl+Z`)**.
-  - Keyboard-accessible **Move to...** dialog and explicit **Move Collection to Workspace...** action.
-- **Complete Tab Management**
-  - Right-click context menu: **Close**, **Close Others**, **Close Tabs to the Right**, **Close Tabs to the Left**, **Close Saved Tabs**, **Close Unmodified**, **Close All but Pinned**, **Close All**, **Pin/Unpin Tab**, and **Duplicate Tab**.
-  - Pointer hover cursor, non-selectable tab titles, hover close button, middle-click close, active tab indicator bar, overflow dropdown switcher, and consolidated **Save / Discard / Cancel** dialog for unsaved changes.
-- **Quick-Open & Command Palette**
-  - **Quick-Open (`Ctrl+P`)** searches across requests, collections, and folders with keyboard navigation and preserved search query.
-  - **Command Palette (`Ctrl+K`)** runs workspace, tab, theme, layout, import/export, and undo actions directly from the keyboard.
-- **Import, Export & Code Generation**
-  - Streaming **HAR 1.2 (`.har`)** import (skips huge response payloads for speed and groups requests into host-based folders), **Postman Collection v2.1**, **Postman Environment**, **OpenAPI 3.0 / 3.1 (JSON/YAML)**, **cURL**, and **Native Backup**.
-  - Preview summary, warnings, transactional import, secret detection warning, and one-click secret redaction on export.
-  - Code snippet generation for **cURL**, **Rust (`reqwest`)**, **JavaScript (`fetch`)**, and **Python (`requests`)**.
-- **Testing & History**
-  - Declarative assertions (status, response time, headers, body contains/excludes/regex, JSON path).
-  - Sequential **Collection / Folder Runner** with configurable delay, cancel button, and JSON result export.
-  - Searchable request history with method/status filters, retention pruning, and automatic redaction of sensitive headers.
-
-## Tech Stack & Architecture
-
-| Layer | Technology |
+| Capability | Summary |
 | --- | --- |
-| UI & Windowing | `eframe` / `egui 0.31` (`glow` backend), `egui_extras`, `rfd` |
-| Async Runtime & HTTP | `tokio`, `reqwest 0.12` (Rustls, streaming, cookies, multipart) |
-| Storage & Migrations | `rusqlite 0.32` (bundled SQLite, WAL mode, foreign keys) |
-| Security | `aes-gcm` (AES-256-GCM local secret encryption), `rand`, `base64` |
-| Serialization | `serde`, `serde_json`, `serde_yaml`, `toml` |
+| **Visual Canvas** | `Start`, `Request`, `Condition` (`True`/`False`), and `End` nodes with zoom, pan, minimap, auto-layout, undo/redo, and cycle validation |
+| **Flow-Local Overrides** | Edit method, URL, headers, params, auth, or body inside a Flow (or add standalone Flow requests) without touching Collection requests |
+| **1-Click Extraction** | Click `+ Var` / `+ Assert` directly on **JSON Tree** or **Headers** rows, or use **Quick Pick** in the Inspector |
+| **Datasets & Iterations** | Manual tables or CSV/JSON imports with type validation, strict per-row variable isolation, and bounded repeat modes |
+| **Setup & Teardown** | `Setup → Main → Teardown → Report` lifecycle with `require_created_var` safety guards and Dry-Run Preview |
+| **Schema & Perf Checks** | Strict JSON Schema validation (`Draft 2020-12 / Draft-07` subset) plus time/size/total-duration performance assertions |
+| **Live Debugger** | Node breakpoints (`Before`, `After`, `On Failure`, `On Assertion Failure`), Step/Continue/Stop, and redacted live variable inspector |
+| **Reports & `.ruviaflow`** | Searchable history, **Report A vs B** comparison, and native `.ruviaflow` export/import wizards (secrets stripped, UUIDs remapped) |
 
-```text
-src/
-├── main.rs                 # Desktop entry point, window options & icon setup
-├── bin/
-│   └── ruvia_mcp.rs        # Console STDIO MCP server binary (`ruvia-mcp`)
-├── lib.rs                  # Library root
-├── config.rs               # Centralized app identity, repo URL & defaults
-├── errors/                 # Typed AppError with actionable user messages
-├── security/               # AES-256-GCM SecretStore & log/header redaction
-├── settings/               # Theme, layout, proxy, history, network & MCP settings
-├── history/                # Request history model & secret sanitization
-├── mcp/                    # Transport-agnostic MCP service, 32 tools (incl. 9 Flow tools), policy & network guard
-├── core/
-│   ├── collection/         # Workspace, Collection, Folder, MoveItem & validation
-│   ├── environment/        # 4-tier variable resolver (Request → Collection → Env → Global)
-│   ├── flow/               # Request Flow Builder models, validation, engine, JSON Schema & .ruviaflow package
-│   ├── request/            # HTTP methods, query parsing, bodies & auth models
-│   ├── response/           # Response model, cookies, content detection & search
-│   ├── testing/            # Declarative assertions & runner summary models
-│   └── import_export/      # HAR, Postman v2.1, OpenAPI 3.x, cURL & Native backup
-├── network/                # Async HttpExecutor, redirect-hop guard, auth, proxy & self-updater
-├── storage/                # Database handle, migrations (v1–v6) & repositories
-├── app/                    # AppController, state, flow state, undo, live DB sync & event channel
-└── ui/                     # Theme tokens, vector icons, branding, layout, request & flow screens
-packaging/
-├── windows/                # Inno Setup 6 installer (`ruvia.iss`) & build script
-├── macos/                  # Universal `.app` & `.dmg` packager (`build-dmg.sh`)
-└── linux/                  # Linux desktop entry (`ruvia.desktop`)
-.github/workflows/
-└── release.yml             # Automated Windows, macOS & Linux GitHub Release pipeline
-```
+## Features
 
-## Download & Installation
-
-Pre-built packages are published on **[GitHub Releases](https://github.com/ghozifadilah/ruvia/releases)**:
-- **Windows 10/11 Installer:** `Ruvia-Setup-<ver>-x64.exe` (includes both `ruvia.exe` and `ruvia-mcp.exe`, Start Menu shortcut, and optional Desktop shortcut)
-- **Windows Portable ZIP:** `Ruvia-<ver>-win64-portable.zip` (pre-configured with `portable.flag` so all data stays inside `./data`)
-- **macOS Universal (Apple Silicon & Intel):** `Ruvia-<ver>-macos-universal.dmg` (drag `Ruvia.app` into **Applications**; includes `ruvia-mcp` inside the app bundle)
-  - *First launch (unsigned open-source build):* Right-click `Ruvia.app` → **Open**, or run `xattr -cr /Applications/Ruvia.app`.
-- **Linux x64 Archive:** `Ruvia-<ver>-linux-x64.tar.gz`
-
-To build the macOS DMG locally on macOS:
-
-```bash
-cargo build --release
-bash packaging/macos/build-dmg.sh 0.1.1
-```
-
-To build the Windows installer locally (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
-
-```powershell
-.\packaging\windows\build-installer.ps1 -Version 0.1.0
-```
-
-Outputs are written to `dist/` (`Ruvia-Setup-0.1.0-x64.exe`, `Ruvia-0.1.0-win64-portable.zip`, and `SHA256SUMS.txt`).
-
-You can also check for new versions and apply verified **in-app updates** manually inside **About Ruvia** or via the Command Palette (`Ctrl+K` → **Check for Updates**). Ruvia downloads the release package from GitHub Releases, verifies its **SHA-256** checksum against `SHA256SUMS.txt`, and installs & restarts in one click—no background telemetry or auto-polling.
-
-## Prerequisites
-
-- **Rust** stable toolchain (`1.82+` recommended)
-- **Windows:** MSVC Build Tools & Windows SDK (for linking and embedding `assets/ruvia.ico`)
-- **Linux:** `libgtk-3-dev`, `libx11-dev`, `libwayland-dev` (required by `eframe`/`rfd`)
-- **macOS:** Xcode Command Line Tools
-
-## Build, Run & Test
-
-```bash
-# Clone the repository
-git clone https://github.com/ghozifadilah/ruvia.git
-cd ruvia
-
-# Run in development mode
-cargo run
-
-# Run formatting, lints, and test suite
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-
-# Build optimized release binary
-cargo build --release
-```
-
-On Windows, the release executable is generated at `target\release\ruvia.exe` with the embedded application icon (`assets/ruvia.ico`).
-
-## Keyboard Shortcuts
-
-| Shortcut | Action |
+| Area | Highlights |
 | --- | --- |
-| `Ctrl + Enter` | Send active request |
-| `Ctrl + S` | Save active request |
-| `Ctrl + N` | New request tab |
-| `Ctrl + Shift + N` | New collection |
-| `Ctrl + K` | Command palette |
-| `Ctrl + P` | Quick-open (requests, collections, folders) |
-| `Ctrl + F` | Focus response search |
-| `Ctrl + W` | Close active tab |
-| `Ctrl + Shift + W` | Close all unpinned tabs |
-| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous open tab |
-| `Ctrl + Z` | Undo last move or reorder |
-| `Ctrl + ,` | Open settings |
+| **HTTP Builder** | Standard & custom methods, URL-synced query params, headers table/bulk editor, 6 auth modes (masked by default), and 8 body types with preserved drafts (`None`, `JSON`, `Text`, `XML`, `HTML`, `Form`, `Multipart`, `Binary`) |
+| **Response Inspector** | Non-blocking Rustls execution with cancel support; **Pretty**, **Tree**, **Raw** (preserves server key order), safe **Preview** (HTML never executed), **Headers**, **Cookies**, **Tests**, search, copy as cURL, and save to disk |
+| **Organization & Tabs** | Workspaces, nested folders, **Favorites**, **Pins**, drag-and-drop with **Undo (`Ctrl+Z`)**, **Quick-Open (`Ctrl+P`)**, **Command Palette (`Ctrl+K`)**, and full tab context menu with Save/Discard/Cancel prompts |
+| **Themes & Layout** | **Dark**, **Light**, and **System** themes (WCAG AA contrast), draggable clipped splitters, and side-by-side or stacked layout |
+| **Testing & History** | Declarative assertions, sequential Collection/Folder Runner, and searchable redacted request history with retention pruning |
+| **Code Gen & Updates** | Export snippets for **cURL**, **Rust**, **JS (`fetch`)**, and **Python**; manual in-app self-updater with **SHA-256** verification |
 
-*(Use `Cmd` in place of `Ctrl` on macOS.)*
-
-## Local Storage, Portable Mode & Security
-
-- **Default data directory:** OS local app data folder containing `ruvia.db` and `master.key`.
-- **Portable mode:** Place an empty `portable.flag` file beside the executable to store data in `./data` instead.
-- **Secret encryption:** Secret environment, global, and collection variables are encrypted at rest using **AES-256-GCM** with a local random 32-byte key (`master.key`). Back up `ruvia.db` and `master.key` together to keep secrets decryptable.
-- **Privacy:** Zero telemetry, no cloud sync, TLS verification enabled by default, sensitive headers redacted from logs and history, and response HTML/JS is never executed.
-- **Migrations:** Database migrations live in `src/storage/migrations/` (`001_initial_schema` through `006_flow_part2`). Existing databases are automatically backed up to `*.bak.<timestamp>` before upgrading.
-
-## Import / Export Compatibility
+## Import / Export
 
 | Format | Import | Export | Notes |
 | --- | :---: | :---: | --- |
-| HAR 1.2 (`.har`) | Yes | Yes | Streaming request parser; skips response bodies for speed; folds cookies into `Cookie` header when absent; groups by host when multiple hosts exist. |
-| Postman Collection v2.1 | Yes | Yes | Preserves nested folders, params, headers, bodies, basic/bearer/apikey auth, and variables. JS scripts are skipped for safety. |
-| Postman Environment | Yes | Yes | Preserves enabled state and secret flag. |
-| OpenAPI 3.0 / 3.1 | Yes (JSON/YAML) | Yes (3.0 JSON/YAML) | Servers map to `{{base_url}}`, tags map to folders, JSON schemas generate example bodies. |
-| cURL | Yes | Yes | Parses `-X`, `-H`, `-d`/`--data-raw`, `-F`, `-u`, `-b`, `-A`, `-k`, `-L`, and URL query params. |
-| Native Backup | Yes | Yes | Lossless workspace backup (`ruvia_backup`) with fresh ID regeneration on import. |
+| **`.ruviaflow`** (Flows) | Yes | Yes | Native Ruvia Flow package; strips secrets and remaps IDs |
+| **HAR 1.2 (`.har`)** | Yes | Yes | Streaming parser; skips large response bodies; auto-groups by host |
+| **Postman v2.1** | Yes | Yes | Collections & environments; JS scripts skipped for safety |
+| **OpenAPI 3.0 / 3.1** | JSON / YAML | 3.0 JSON / YAML | Maps servers to `{{base_url}}`, tags to folders, schemas to sample bodies |
+| **cURL** | Yes | Yes | Parses headers, data, forms, auth, cookies, and query params safely |
+| **Native Backup** | Yes | Yes | Lossless `ruvia_backup` with regenerated IDs on import |
 
-## Packaging
+## Installation
 
-- **Windows 10/11:** `cargo build --release` produces `target\release\ruvia.exe` (`windows_subsystem = "windows"`, icon embedded via `build.rs` + `winresource`) and the companion console STDIO binary `target\release\ruvia-mcp.exe`.
-- **Linux:** Build with `cargo build --release` and install `packaging/linux/ruvia.desktop` alongside the binary and icon.
-- **macOS:** Build with `cargo build --release` and bundle inside `Ruvia.app`.
+Download pre-built binaries from **[GitHub Releases](https://github.com/ghozifadilah/ruvia/releases)** (all verified via `SHA256SUMS.txt`):
 
-## MCP Integration (Local STDIO)
+| Platform | Package | Notes |
+| --- | --- | --- |
+| **Windows 10/11** | `Ruvia-Setup-<ver>-x64.exe` | Installer bundling `ruvia.exe` & `ruvia-mcp.exe` |
+| **Windows Portable** | `Ruvia-<ver>-win64-portable.zip` | Includes `portable.flag` (data stored in `./data`) |
+| **macOS Universal** | `Ruvia-<ver>-macos-universal.dmg` | Apple Silicon & Intel. Unsigned build: right-click → **Open** or `xattr -cr /Applications/Ruvia.app` |
+| **Linux x64** | `Ruvia-<ver>-linux-x64.tar.gz` | Includes `ruvia`, `ruvia-mcp`, icon & `.desktop` file |
 
-Ruvia includes an optional, **disabled-by-default**, local-first **Model Context Protocol (MCP)** server (`ruvia-mcp`) over **STDIO** (JSON-RPC 2.0) — no open TCP ports and no cloud dependency — exposing **32 tools** across workspaces, collections, **folders** (`create_folder`, `update_folder`, `move_folder`, `delete_folder`), requests, cURL import, environments, history, execution, cancellation, and **Request Flows** (`list_flows`, `get_flow`, `create_flow`, `update_flow`, `delete_flow`, `validate_flow`, `run_flow`, `list_flow_runs`, `get_flow_run`).
+> **In-app updates:** Open **About Ruvia** or `Ctrl+K` → **Check for Updates**. Checks are strictly manual (no background polling) and verify SHA-256 before installing.
 
-1. Open **Settings → Integrations** (or run `MCP Integration Settings` from the Command Palette `Ctrl+K`).
-2. Toggle **Enable local MCP integration (STDIO)** and configure granular permissions (**Read**, **Create**, **Edit**, **Execute**, **Delete**).
-3. Copy the ready-to-use `mcpServers` JSON snippet into your AI client configuration:
+## MCP Integration
+
+Ruvia ships an optional, **disabled-by-default** local **STDIO MCP server** (`ruvia-mcp`, **32 tools**) covering workspaces, collections, **folders**, requests, cURL import, environments, history, execution, and **Request Flows** (`list_flows`, `get_flow`, `create_flow`, `update_flow`, `delete_flow`, `validate_flow`, `run_flow`, `list_flow_runs`, `get_flow_run`).
+
+1. Open **Settings → Integrations** (or `Ctrl+K` → **MCP Integration Settings**).
+2. Enable **local MCP integration (STDIO)** and choose granular permissions (`Read`, `Create`, `Edit`, `Execute`, `Delete`).
+3. Paste the generated `mcpServers` JSON into your client config:
    - **Antigravity (`agy`):** `~/.gemini/config/mcp_config.json`
    - **Claude Desktop:** `claude_desktop_config.json`
    - **Cursor:** `.cursor/mcp.json`
 
-Safety guardrails enforced on every MCP call:
-- **Always-on secret redaction** across environments, requests, history, HTTP responses, error diagnostics, and the activity log.
-- **Execution confirmation policy** (`Always confirm` by default, `Auto-allow GET / HEAD / OPTIONS`, or `Auto-allow all methods` with warning).
-- **Network target guard** blocking loopback, RFC1918 private networks, link-local, and cloud metadata addresses on initial requests and every redirect hop unless explicitly enabled.
-- **Safe cURL parsing** (`create_request_from_curl`) as data only — never executes shell commands and never overwrites duplicate request names.
-- **Live SQLite sync** via `PRAGMA data_version` so requests created or modified by AI appear automatically in the Ruvia desktop app.
+Built-in safeguards: always-on secret redaction, execution confirmation policies, private/metadata network guard (including redirect hops), data-only cURL parsing, and live SQLite sync via `PRAGMA data_version`.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action | Shortcut | Action |
+| --- | --- | --- | --- |
+| `Ctrl + Enter` | Send request / run flow | `Ctrl + W` | Close active tab |
+| `Ctrl + S` | Save active item | `Ctrl + Shift + W` | Close unpinned tabs |
+| `Ctrl + N` | New request tab | `Ctrl + Tab` | Next / prev tab |
+| `Ctrl + Shift + N` | New collection | `Ctrl + F` | Search response |
+| `Ctrl + P` | Quick-open | `Ctrl + Z` | Undo move / flow edit |
+| `Ctrl + K` | Command palette | `Ctrl + ,` | Settings |
+
+*(Use `Cmd` instead of `Ctrl` on macOS.)*
+
+## Storage & Security
+
+- **Data location:** OS local app data folder (`ruvia.db` + `master.key`), or `./data` when `portable.flag` sits beside the binary.
+- **Encryption:** Secret variables are encrypted at rest with **AES-256-GCM** — back up `ruvia.db` and `master.key` together.
+- **Privacy:** Zero telemetry, TLS verification on by default, automatic header redaction, and automatic `*.bak.<timestamp>` DB backups before migrations (`001`–`006`).
+
+## Development
+
+**Prerequisites:** Rust stable (`1.82+`), MSVC Build Tools (Windows), `libgtk-3-dev libx11-dev libwayland-dev` (Linux), or Xcode CLT (macOS).
+
+```bash
+git clone https://github.com/ghozifadilah/ruvia.git
+cd ruvia
+
+cargo run                                     # Dev mode
+cargo fmt --check                             # Format check
+cargo clippy --all-targets -- -D warnings     # Strict lint
+cargo test                                    # Full test suite
+cargo build --release                         # Optimized binaries
+```
+
+**Local packaging:**
+- **Windows** (Inno Setup 6): `.\packaging\windows\build-installer.ps1 -Version 0.2.1`
+- **macOS:** `bash packaging/macos/build-dmg.sh 0.2.1`
+
+<details>
+<summary><strong>Tech Stack &amp; Project Structure</strong></summary>
+
+| Layer | Crates |
+| --- | --- |
+| UI & Windowing | `eframe` / `egui 0.31` (`glow`), `egui_extras`, `rfd` |
+| Async & HTTP | `tokio`, `reqwest 0.12` (Rustls, streaming, cookies, multipart) |
+| Storage & Security | `rusqlite 0.32` (bundled WAL), `aes-gcm`, `sha2`, `rand`, `base64` |
+| Serialization | `serde`, `serde_json` (`preserve_order`), `serde_yaml`, `toml` |
+
+```text
+src/
+├── main.rs                  # Desktop entry point & window setup
+├── bin/ruvia_mcp.rs         # Console STDIO MCP server (`ruvia-mcp`)
+├── config.rs                # App identity, version & What's New highlights
+├── errors/ security/ settings/ history/
+├── mcp/                     # MCP service, 32 tools, policies & network guard
+├── core/
+│   ├── collection/ environment/ request/ response/ testing/ import_export/
+│   └── flow/                # Flow models, validation, engine, JSON Schema & .ruviaflow
+├── network/                 # HttpExecutor, redirect guard & SHA-256 self-updater
+├── storage/                 # SQLite handle, migrations (001–006) & repositories
+├── app/                     # AppController, state, flow state & undo
+└── ui/                      # Theme, icons, branding, layout, request & flow screens
+packaging/                   # Windows (Inno Setup), macOS (.dmg) & Linux (.desktop)
+.github/workflows/release.yml
+```
+
+</details>
 
 ## Contributing
 
-Contributions, bug reports, and feature suggestions are welcome! Please run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` before opening a pull request.
+Contributions and bug reports are welcome. Please make sure `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` pass before opening a pull request.

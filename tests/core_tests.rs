@@ -137,3 +137,47 @@ fn declarative_assertions_evaluate_all_rules() {
     req.params.push(KeyValuePair::new("a", "1"));
     assert_eq!(req.params.len(), 1);
 }
+
+#[test]
+fn pretty_json_and_tree_preserve_server_key_order() {
+    let raw = br#"{"data":{"z":1,"a":2},"message":"ok","code":200}"#.to_vec();
+    let resp = ApiResponse {
+        status_code: 200,
+        status_text: "OK".into(),
+        duration_ms: 10,
+        size_bytes: raw.len(),
+        timestamp: chrono::Utc::now(),
+        effective_url: "http://localhost/order".into(),
+        redirect_chain: vec![],
+        headers: vec![("content-type".into(), "application/json".into())],
+        cookies: vec![],
+        body_bytes: raw.clone(),
+        content_type: "application/json".into(),
+        truncated: false,
+        assertion_results: vec![],
+    };
+
+    let pretty = resp.pretty_json().expect("valid pretty JSON");
+    let data_pos = pretty.find("\"data\"").expect("data key");
+    let message_pos = pretty.find("\"message\"").expect("message key");
+    let code_pos = pretty.find("\"code\"").expect("code key");
+    assert!(
+        data_pos < message_pos && message_pos < code_pos,
+        "Expected original server key order (data, message, code), got:\n{pretty}"
+    );
+    let z_pos = pretty.find("\"z\"").expect("z key");
+    let a_pos = pretty.find("\"a\"").expect("a key");
+    assert!(
+        z_pos < a_pos,
+        "Expected nested key order (z, a), got:\n{pretty}"
+    );
+
+    let parsed: serde_json::Value = serde_json::from_slice(&raw).expect("parse JSON");
+    let keys: Vec<&str> = parsed
+        .as_object()
+        .expect("root object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["data", "message", "code"]);
+}

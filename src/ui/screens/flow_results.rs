@@ -684,25 +684,27 @@ fn render_node_detail(
 
     match active_tab {
         FlowResponseDetailTab::Response => {
-            let (raw_body, parsed_json, truncated, size_bytes) = if let Some(ref resp) = nr.response
-            {
-                let parsed: Option<Value> = serde_json::from_slice(&resp.body_bytes).ok();
-                let pretty = if resp.size_bytes <= 256 * 1024 {
-                    resp.pretty_json().unwrap_or_else(|| resp.body_text())
+            let (raw_body, pretty_body, parsed_json, truncated, size_bytes) =
+                if let Some(ref resp) = nr.response {
+                    let raw = resp.body_text();
+                    let parsed: Option<Value> = serde_json::from_slice(&resp.body_bytes).ok();
+                    let pretty = if resp.size_bytes <= 256 * 1024 {
+                        resp.pretty_json().unwrap_or_else(|| raw.clone())
+                    } else {
+                        raw.clone()
+                    };
+                    (raw, pretty, parsed, resp.truncated, resp.size_bytes)
+                } else if let Some(ref snap) = nr.response_snapshot {
+                    let raw = snap.body_preview.clone();
+                    let parsed: Option<Value> = serde_json::from_str(&raw).ok();
+                    let pretty = parsed
+                        .as_ref()
+                        .and_then(|v| serde_json::to_string_pretty(v).ok())
+                        .unwrap_or_else(|| raw.clone());
+                    (raw, pretty, parsed, snap.truncated, snap.size_bytes)
                 } else {
-                    resp.body_text()
+                    (String::new(), String::new(), None, false, 0)
                 };
-                (pretty, parsed, resp.truncated, resp.size_bytes)
-            } else if let Some(ref snap) = nr.response_snapshot {
-                let parsed: Option<Value> = serde_json::from_str(&snap.body_preview).ok();
-                let pretty = parsed
-                    .as_ref()
-                    .and_then(|v| serde_json::to_string_pretty(v).ok())
-                    .unwrap_or_else(|| snap.body_preview.clone());
-                (pretty, parsed, snap.truncated, snap.size_bytes)
-            } else {
-                (String::new(), None, false, 0)
-            };
 
             if raw_body.is_empty() {
                 ui.label(
@@ -735,7 +737,11 @@ fn render_node_detail(
                 );
                 ui.checkbox(wrap, "Wrap");
                 if ui.small_button("Copy").clicked() {
-                    actions.copy_text = Some(raw_body.clone());
+                    actions.copy_text = Some(if *view_mode == FlowResponseViewMode::Raw {
+                        raw_body.clone()
+                    } else {
+                        pretty_body.clone()
+                    });
                 }
                 ui.label(
                     RichText::new(format_size(size_bytes))
@@ -778,14 +784,22 @@ fn render_node_detail(
                         );
                     }
                     (FlowResponseViewMode::Pretty, Some(_))
-                        if raw_body.len() <= SYNTAX_HIGHLIGHT_MAX_BYTES =>
+                        if pretty_body.len() <= SYNTAX_HIGHLIGHT_MAX_BYTES =>
                     {
-                        let job = highlight_json_job(&raw_body, palette, ui);
+                        let job = highlight_json_job(&pretty_body, palette, ui);
                         let mut lbl = egui::Label::new(job).selectable(true);
                         if !*wrap {
                             lbl = lbl.extend();
                         }
                         ui.add(lbl);
+                    }
+                    (FlowResponseViewMode::Pretty, _) => {
+                        let mut text = pretty_body;
+                        let edit = egui::TextEdit::multiline(&mut text)
+                            .font(egui::TextStyle::Monospace)
+                            .interactive(true)
+                            .desired_width(if *wrap { ui.available_width() } else { 1200.0 });
+                        ui.add(edit);
                     }
                     _ => {
                         let mut text = raw_body;
