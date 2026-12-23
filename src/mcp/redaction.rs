@@ -3,6 +3,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::core::environment::Environment;
+use crate::core::flow::{Flow, FlowRunResult, FlowValidationReport};
 use crate::core::request::{ApiRequest, AuthConfig, KeyValuePair, RequestBody};
 use crate::core::response::ApiResponse;
 use crate::history::HistoryEntry;
@@ -362,4 +363,182 @@ pub fn sanitize_activity_summary(text: &str, extra_secrets: &[String]) -> String
         out.push_str("...");
         out
     }
+}
+
+/// Serialize a Flow for MCP responses with all secret flow variables redacted.
+pub fn redact_flow_for_mcp(flow: &Flow, validation: &FlowValidationReport) -> Value {
+    let vars: Vec<Value> = flow
+        .variables
+        .iter()
+        .map(|v| {
+            json!({
+                "id": v.id,
+                "key": v.key,
+                "default_value": if v.is_secret && !v.default_value.is_empty() {
+                    "[REDACTED]"
+                } else {
+                    v.default_value.as_str()
+                },
+                "has_value": !v.default_value.is_empty(),
+                "description": v.description,
+                "is_secret": v.is_secret,
+                "enabled": v.enabled,
+            })
+        })
+        .collect();
+    let redacted_dataset = {
+        let secret_cols: std::collections::HashSet<&str> = flow
+            .dataset
+            .columns
+            .iter()
+            .filter(|c| c.is_secret || crate::core::flow::is_likely_secret_key(&c.name))
+            .map(|c| c.name.as_str())
+            .collect();
+        let rows: Vec<Value> = flow
+            .dataset
+            .rows
+            .iter()
+            .map(|r| {
+                let mut vals = serde_json::Map::new();
+                for (k, v) in &r.values {
+                    if secret_cols.contains(k.as_str()) && !v.is_empty() {
+                        vals.insert(k.clone(), json!("[REDACTED]"));
+                    } else {
+                        vals.insert(k.clone(), json!(v));
+                    }
+                }
+                json!({
+                    "id": r.id,
+                    "label": r.label,
+                    "enabled": r.enabled,
+                    "values": vals,
+                })
+            })
+            .collect();
+        json!({
+            "columns": flow.dataset.columns,
+            "rows": rows,
+        })
+    };
+    json!({
+        "id": flow.id,
+        "workspace_id": flow.workspace_id,
+        "name": flow.name,
+        "description": flow.description,
+        "tags": flow.tags,
+        "nodes": flow.nodes,
+        "edges": flow.edges,
+        "variables": vars,
+        "assertions": flow.assertions,
+        "settings": flow.settings,
+        "schemas": flow.schemas,
+        "setup_steps": flow.setup_steps,
+        "teardown_steps": flow.teardown_steps,
+        "dataset": redacted_dataset,
+        "iteration_settings": flow.iteration_settings,
+        "validation": {
+            "is_valid": validation.is_valid(),
+            "error_count": validation.error_count(),
+            "warning_count": validation.warning_count(),
+            "issues": validation.issues,
+        },
+        "created_at": flow.created_at.to_rfc3339(),
+        "updated_at": flow.updated_at.to_rfc3339(),
+    })
+}
+
+/// Serialize a FlowRunResult for MCP responses with bounded body previews and guaranteed secret redaction.
+pub fn redact_flow_run_for_mcp(run: &FlowRunResult, max_body_bytes: usize) -> Value {
+    let limit = max_body_bytes.max(512);
+    let node_results: Vec<Value> = run
+        .node_results
+        .iter()
+        .map(|nr| {
+            let snap = nr.response_snapshot.as_ref().map(|s| {
+                let mut preview = s.body_preview.clone();
+                let mut truncated = s.truncated;
+                if preview.len() > limit {
+                    let mut end = limit;
+                    while end > 0 && !preview.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    preview.truncate(end);
+                    truncated = true;
+                }
+                json!({
+                    "status_code": s.status_code,
+                    "status_text": s.status_text,
+                    "duration_ms": s.duration_ms,
+                    "size_bytes": s.size_bytes,
+                    "content_type": s.content_type,
+                    "headers": s.headers.iter().map(|(k, v)| json!({"key": k, "value": v})).collect::<Vec<_>>(),
+                    "body_preview": preview,
+                    "truncated": truncated,
+                })
+            });
+            json!({
+                "node_id": nr.node_id,
+                "node_name": nr.node_name,
+                "node_kind": nr.node_kind,
+                "status": nr.status,
+                "attempts": nr.attempts,
+                "method": nr.method,
+                "url": nr.resolved_url_redacted,
+                "status_code": nr.status_code,
+                "duration_ms": nr.duration_ms,
+                "transport_ok": nr.transport_ok,
+                "http_ok": nr.http_ok,
+                "assertions_ok": nr.assertions_ok,
+                "error": nr.error,
+                "response_snapshot": snap,
+                "assertions": nr.assertions,
+                "extracted_variables": nr.extracted_variables.iter().map(|(k, p, sec)| json!({
+                    "key": k,
+                    "value_preview": p,
+                    "is_secret": sec,
+                })).collect::<Vec<_>>(),
+                "branch_taken": nr.branch_taken,
+            })
+        })
+        .collect();
+
+    json!({
+        "run_id": run.run_id,
+        "flow_id": run.flow_id,
+        "flow_name": run.flow_name,
+        "workspace_id": run.workspace_id,
+        "environment_name": run.environment_name,
+        "trigger_type": run.trigger_type,
+        "iteration_label": run.iteration_label,
+        "status": run.status,
+        "started_at": run.started_at.to_rfc3339(),
+        "finished_at": run.finished_at.map(|t| t.to_rfc3339()),
+        "total_duration_ms": run.total_duration_ms,
+        "passed_nodes": run.passed_nodes,
+        "failed_nodes": run.failed_nodes,
+        "skipped_nodes": run.skipped_nodes,
+        "total_nodes": run.total_nodes,
+        "passed_assertions": run.passed_assertions,
+        "failed_assertions": run.failed_assertions,
+        "skipped_assertions": run.skipped_assertions,
+        "performance_failures": run.performance_failures,
+        "schema_failures": run.schema_failures,
+        "teardown_failed_count": run.teardown_failed_count,
+        "http_success_count": run.http_success_count,
+        "business_success": run.business_success,
+        "setup_results": run.setup_results,
+        "node_results": node_results,
+        "teardown_results": run.teardown_results,
+        "iterations": run.iterations,
+        "flow_assertions": run.flow_assertions,
+        "runtime_variables": run.runtime_variables_preview.iter().map(|(k, v, origin, sec)| json!({
+            "key": k,
+            "value_preview": v,
+            "origin": origin,
+            "is_secret": sec,
+        })).collect::<Vec<_>>(),
+        "console": run.console,
+        "logs": run.logs,
+        "error_summary": run.error_summary,
+    })
 }

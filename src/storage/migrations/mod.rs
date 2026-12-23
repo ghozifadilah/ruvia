@@ -34,6 +34,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "004_mcp_activity_log",
         sql: include_str!("004_mcp_activity_log.sql"),
     },
+    Migration {
+        version: 5,
+        name: "005_request_flows",
+        sql: include_str!("005_request_flows.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "006_flow_part2",
+        sql: include_str!("006_flow_part2.sql"),
+    },
 ];
 
 /// Apply all pending SQLite schema migrations, backing up existing database files first.

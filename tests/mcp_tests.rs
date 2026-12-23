@@ -147,7 +147,7 @@ async fn test_stdio_server_initialize_list_tools_and_shutdown() {
 
     let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), tool_definitions().len());
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 32);
     for tool in tools {
         assert!(tool["name"].is_string());
         assert!(tool["description"].is_string());

@@ -1,15 +1,18 @@
 pub mod events;
+pub mod flow_state;
 pub mod state;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tracing::{error, info};
 
 use crate::app::events::AppEvent;
+use crate::app::flow_state::{FlowSelection, FlowWorkspaceState, PendingFlowRunConfirmation};
 use crate::app::state::{
     CodeSnippetModalState, CommandPaletteState, ConfirmDeleteTarget, CreateDialog,
     EnvironmentModalState, ExportModalState, ExportScopeKind, ImportModalState,
@@ -21,6 +24,14 @@ use crate::core::collection::{
     validate_move, Collection, CollectionTree, DropTarget, Folder, MoveItem, Workspace,
 };
 use crate::core::environment::{Environment, Variable, VariableResolver};
+use crate::core::flow::{
+    execute_flow_batch, inspect_ruviaflow_package, is_likely_secret_key,
+    materialize_ruviaflow_import, requires_run_confirmation, write_ruviaflow_atomic, EdgePort,
+    EndOutcome, ExtractionSource, Flow, FlowDebugCommand, FlowEdge, FlowExecutionEvent,
+    FlowExecutionInput, FlowExportOptions, FlowImportOptions, FlowNode, FlowNodeKind, FlowRunMode,
+    FlowRunResult, FlowRunStatus, FlowVariable, NodeAssertion, NodeAssertionRule,
+    NodeExecutionStatus, OutputExtraction,
+};
 use crate::core::import_export::{
     count_secrets, curl, har, import_from_file, import_from_str, native, openapi, postman,
     redact_collection_tree, redact_environment, ExportFormat, ImportOptions,
@@ -58,6 +69,7 @@ pub struct AppController {
 
     pub tabs: Vec<RequestTab>,
     pub active_tab_index: usize,
+    pub flow_ws: FlowWorkspaceState,
 
     pub drag_state: Option<SidebarDragState>,
     pub move_dialog: Option<MoveDialogState>,
@@ -122,6 +134,7 @@ impl AppController {
             settings.last_seen_version = Some(crate::config::APP_VERSION.to_string());
         }
         let _ = repo.prune_history(settings.history_retention_days);
+        let _ = repo.mark_interrupted_flow_runs();
 
         let workspaces = repo.list_workspaces().map_err(|e| e.user_message())?;
         let active_workspace_id = settings
@@ -148,6 +161,27 @@ impl AppController {
         let last_db_data_version = repo.data_version().unwrap_or(0);
         let mcp_activity_log = repo.list_mcp_activity(100).unwrap_or_default();
 
+        let flows = repo.list_flows(&active_workspace_id).unwrap_or_default();
+        let latest_statuses = repo
+            .latest_flow_run_statuses(&active_workspace_id)
+            .unwrap_or_default();
+        let mut flow_ws = FlowWorkspaceState {
+            flows,
+            latest_statuses,
+            ..Default::default()
+        };
+        if let Some(first_flow) = flow_ws.flows.first().cloned() {
+            let known_ids: HashSet<String> = collections
+                .iter()
+                .flat_map(|c| c.requests.iter().map(|r| r.id.clone()))
+                .collect();
+            flow_ws.active_flow_id = Some(first_flow.id.clone());
+            flow_ws.run_history = repo.list_flow_runs(&first_flow.id, 25).unwrap_or_default();
+            flow_ws.saved_snapshot = Some(first_flow.clone());
+            flow_ws.draft = Some(first_flow);
+            flow_ws.revalidate(&known_ids);
+        }
+
         let initial_tab = RequestTab::new(ApiRequest::new_blank());
 
         Ok(Self {
@@ -171,6 +205,7 @@ impl AppController {
             history_status_filter: "ALL".to_string(),
             tabs: vec![initial_tab],
             active_tab_index: 0,
+            flow_ws,
             drag_state: None,
             move_dialog: None,
             move_collection_dialog: None,
@@ -304,6 +339,41 @@ impl AppController {
             .list_history(&self.active_workspace_id, 500)
             .unwrap_or_default();
         self.mcp_activity_log = repo.list_mcp_activity(100).unwrap_or_default();
+        self.flow_ws.flows = repo
+            .list_flows(&self.active_workspace_id)
+            .unwrap_or_default();
+        self.flow_ws.latest_statuses = repo
+            .latest_flow_run_statuses(&self.active_workspace_id)
+            .unwrap_or_default();
+        let known_ids = self.known_request_ids();
+        if let Some(ref active_id) = self.flow_ws.active_flow_id.clone() {
+            if let Some(fresh) = self
+                .flow_ws
+                .flows
+                .iter()
+                .find(|f| f.id == *active_id)
+                .cloned()
+            {
+                if !self.flow_ws.is_dirty() {
+                    self.flow_ws.draft = Some(fresh.clone());
+                    self.flow_ws.saved_snapshot = Some(fresh);
+                }
+                self.flow_ws.run_history = repo.list_flow_runs(active_id, 25).unwrap_or_default();
+            } else {
+                self.flow_ws.active_flow_id = None;
+                self.flow_ws.draft = None;
+                self.flow_ws.saved_snapshot = None;
+                self.flow_ws.run_history.clear();
+            }
+        } else if let Some(first) = self.flow_ws.flows.first().cloned() {
+            self.flow_ws.active_flow_id = Some(first.id.clone());
+            self.flow_ws.draft = Some(first.clone());
+            self.flow_ws.saved_snapshot = Some(first);
+            if let Some(ref id) = self.flow_ws.active_flow_id {
+                self.flow_ws.run_history = repo.list_flow_runs(id, 25).unwrap_or_default();
+            }
+        }
+        self.flow_ws.revalidate(&known_ids);
         self.last_db_data_version = repo.data_version().unwrap_or(self.last_db_data_version);
     }
 
@@ -1918,6 +1988,126 @@ impl AppController {
                     self.runner_modal.summary = Some(summary);
                     self.toast(msg, ToastKind::Info);
                 }
+                AppEvent::FlowProgress { flow_id, event } => {
+                    if self.flow_ws.active_flow_id.as_deref() == Some(flow_id.as_str()) {
+                        match event {
+                            FlowExecutionEvent::RunStarted { run_id } => {
+                                if let Some(ref mut run) = self.flow_ws.current_run {
+                                    run.run_id = run_id;
+                                }
+                            }
+                            FlowExecutionEvent::IterationProgress {
+                                current,
+                                total,
+                                label,
+                            } => {
+                                self.flow_ws.iteration_progress = Some((current, total, label));
+                            }
+                            FlowExecutionEvent::NodeStarted { node_id, .. } => {
+                                self.flow_ws
+                                    .live_node_states
+                                    .insert(node_id, NodeExecutionStatus::Running);
+                            }
+                            FlowExecutionEvent::NodeFinished { result } => {
+                                let nid = result.node_id.clone();
+                                self.flow_ws
+                                    .live_node_states
+                                    .insert(nid.clone(), result.status);
+                                if self.flow_ws.selected_result_node_id.is_none()
+                                    && result.node_kind == "Request"
+                                {
+                                    self.flow_ws.selected_result_node_id = Some(nid);
+                                }
+                                if let Some(ref mut run) = self.flow_ws.current_run {
+                                    run.node_results.push(*result);
+                                }
+                            }
+                            FlowExecutionEvent::SetupFinished { result } => {
+                                if let Some(ref mut run) = self.flow_ws.current_run {
+                                    run.setup_results.push(*result);
+                                }
+                            }
+                            FlowExecutionEvent::TeardownFinished { result } => {
+                                if let Some(ref mut run) = self.flow_ws.current_run {
+                                    run.teardown_results.push(*result);
+                                }
+                            }
+                            FlowExecutionEvent::Paused(snap) => {
+                                self.flow_ws.paused_snapshot = Some(*snap);
+                                self.flow_ws.bottom_open = true;
+                                self.flow_ws.bottom_tab =
+                                    crate::app::flow_state::FlowBottomTab::Debugger;
+                            }
+                            FlowExecutionEvent::Resumed => {
+                                self.flow_ws.paused_snapshot = None;
+                            }
+                            FlowExecutionEvent::Log(entry) => {
+                                if let Some(ref mut run) = self.flow_ws.current_run {
+                                    run.logs.push(entry);
+                                }
+                            }
+                            FlowExecutionEvent::Console(entry) => {
+                                if let Some(ref mut run) = self.flow_ws.current_run {
+                                    run.console.push(entry);
+                                }
+                            }
+                            FlowExecutionEvent::VariablesUpdated { preview } => {
+                                if let Some(ref mut run) = self.flow_ws.current_run {
+                                    run.runtime_variables_preview = preview;
+                                }
+                            }
+                        }
+                    }
+                }
+                AppEvent::FlowRunCompleted {
+                    flow_id,
+                    result,
+                    runtime_ctx,
+                } => {
+                    self.flow_ws.is_running = false;
+                    self.flow_ws.active_run_cancel_tx = None;
+                    self.flow_ws.debug_cmd_tx = None;
+                    self.flow_ws.paused_snapshot = None;
+                    self.flow_ws.iteration_progress = None;
+                    let _ = self.db.repo().upsert_flow_run(&result);
+                    self.flow_ws
+                        .latest_statuses
+                        .insert(flow_id.clone(), result.status);
+                    if self.flow_ws.active_flow_id.as_deref() == Some(flow_id.as_str()) {
+                        self.flow_ws.live_node_states.clear();
+                        for nr in &result.node_results {
+                            self.flow_ws
+                                .live_node_states
+                                .insert(nr.node_id.clone(), nr.status);
+                        }
+                        if self.flow_ws.selected_result_node_id.is_none() {
+                            self.flow_ws.selected_result_node_id = result
+                                .node_results
+                                .iter()
+                                .find(|n| n.node_kind == "Request")
+                                .map(|n| n.node_id.clone());
+                        }
+                        self.flow_ws.last_runtime_context = Some(runtime_ctx);
+                        self.flow_ws.run_history = self
+                            .db
+                            .repo()
+                            .list_flow_runs(&flow_id, 25)
+                            .unwrap_or_default();
+                        let toast_kind = match result.status {
+                            FlowRunStatus::Passed => ToastKind::Success,
+                            FlowRunStatus::Cancelled => ToastKind::Warning,
+                            _ => ToastKind::Error,
+                        };
+                        let msg = format!(
+                            "Flow '{}': {} ({} ms)",
+                            result.flow_name,
+                            result.status.label(),
+                            result.total_duration_ms
+                        );
+                        self.flow_ws.current_run = Some(*result);
+                        self.toast(msg, toast_kind);
+                    }
+                }
                 AppEvent::UpdateCheckCompleted { result } => match result {
                     Ok(res) => {
                         let (msg, kind) = match &res {
@@ -2023,6 +2213,18 @@ impl AppController {
             ConfirmDeleteTarget::Folder { id, .. } => repo.delete_folder(id),
             ConfirmDeleteTarget::Request { id, .. } => repo.delete_request(id),
             ConfirmDeleteTarget::Environment { id, .. } => repo.delete_environment(id),
+            ConfirmDeleteTarget::Flow { id, .. } => {
+                if self.flow_ws.active_flow_id.as_deref() == Some(id.as_str()) {
+                    self.cancel_flow_run();
+                    self.flow_ws.active_flow_id = None;
+                    self.flow_ws.draft = None;
+                    self.flow_ws.saved_snapshot = None;
+                    self.flow_ws.current_run = None;
+                    self.flow_ws.live_node_states.clear();
+                    self.flow_ws.run_history.clear();
+                }
+                repo.delete_flow(id)
+            }
             ConfirmDeleteTarget::ClearHistory => repo.clear_history(&self.active_workspace_id),
         };
         match res {
@@ -2086,6 +2288,26 @@ impl AppController {
                     Ok(())
                 }
             }
+            RenameTarget::Flow { id, name } => {
+                let trimmed = name.trim().to_string();
+                if trimmed.is_empty() {
+                    Ok(())
+                } else if let Some(mut f) = self.flow_ws.flows.iter().find(|f| f.id == id).cloned()
+                {
+                    f.name = trimmed.clone();
+                    if self.flow_ws.active_flow_id.as_deref() == Some(id.as_str()) {
+                        if let Some(ref mut d) = self.flow_ws.draft {
+                            d.name = trimmed.clone();
+                        }
+                        if let Some(ref mut s) = self.flow_ws.saved_snapshot {
+                            s.name = trimmed;
+                        }
+                    }
+                    repo.upsert_flow(&f)
+                } else {
+                    Ok(())
+                }
+            }
         };
         match res {
             Ok(()) => {
@@ -2138,6 +2360,13 @@ impl AppController {
                     self.reload_workspace_data();
                     self.toast(format!("Created folder '{trimmed}'"), ToastKind::Success);
                 }
+            }
+            CreateDialog::Flow { name } => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return;
+                }
+                self.create_flow(trimmed);
             }
             CreateDialog::SaveRequestAs {
                 collection_id,
@@ -2210,6 +2439,773 @@ impl AppController {
         self.palette.mode = mode;
         self.palette.selected_index = 0;
         self.palette.just_opened = true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Request Flow Builder Operations
+    // -------------------------------------------------------------------------
+
+    pub fn known_request_ids(&self) -> HashSet<String> {
+        self.collections
+            .iter()
+            .flat_map(|c| c.requests.iter().map(|r| r.id.clone()))
+            .collect()
+    }
+
+    pub fn requests_by_id_map(&self) -> HashMap<String, ApiRequest> {
+        self.collections
+            .iter()
+            .flat_map(|c| c.requests.iter().map(|r| (r.id.clone(), r.clone())))
+            .collect()
+    }
+
+    pub fn find_saved_request(&self, request_id: &str) -> Option<&ApiRequest> {
+        self.collections
+            .iter()
+            .flat_map(|c| c.requests.iter())
+            .find(|r| r.id == request_id)
+    }
+
+    pub fn select_flow(&mut self, flow_id: &str) {
+        if self.flow_ws.active_flow_id.as_deref() == Some(flow_id) {
+            self.sidebar_section = SidebarSection::Flows;
+            return;
+        }
+        if let Some(flow) = self.flow_ws.flows.iter().find(|f| f.id == flow_id).cloned() {
+            let known_ids = self.known_request_ids();
+            self.flow_ws.active_flow_id = Some(flow.id.clone());
+            self.flow_ws.draft = Some(flow.clone());
+            self.flow_ws.saved_snapshot = Some(flow);
+            self.flow_ws.undo_stack.clear();
+            self.flow_ws.redo_stack.clear();
+            self.flow_ws.selection = FlowSelection::Flow;
+            self.flow_ws.pending_connection = None;
+            self.flow_ws.live_node_states.clear();
+            self.flow_ws.current_run = None;
+            self.flow_ws.selected_result_node_id = None;
+            self.flow_ws.last_runtime_context = None;
+            self.flow_ws.run_history = self
+                .db
+                .repo()
+                .list_flow_runs(flow_id, 25)
+                .unwrap_or_default();
+            self.flow_ws.revalidate(&known_ids);
+            self.flow_ws.request_fit_view = true;
+            self.sidebar_section = SidebarSection::Flows;
+        }
+    }
+
+    pub fn create_flow(&mut self, name: &str) {
+        let flow = Flow::new(&self.active_workspace_id, name);
+        let id = flow.id.clone();
+        match self.db.repo().upsert_flow(&flow) {
+            Ok(()) => {
+                self.reload_workspace_data();
+                self.select_flow(&id);
+                self.toast(format!("Created flow '{name}'"), ToastKind::Success);
+            }
+            Err(e) => self.toast(e.user_message(), ToastKind::Error),
+        }
+    }
+
+    pub fn create_sample_flow(&mut self) {
+        let mut flow = Flow::empty(&self.active_workspace_id, "Auth & Verify Flow");
+        flow.description =
+            "Sample multi-step flow: extract token from first request and verify downstream."
+                .to_string();
+        flow.variables
+            .push(FlowVariable::secret("access_token", ""));
+        flow.variables
+            .push(FlowVariable::new("expected_status", "200"));
+
+        let first_req = self
+            .collections
+            .iter()
+            .flat_map(|c| c.requests.iter())
+            .next()
+            .cloned();
+
+        let start = FlowNode::start([60.0, 140.0]);
+        let mut step1 = FlowNode::request(
+            first_req
+                .as_ref()
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| "Login / Step 1".to_string()),
+            first_req.as_ref().map(|r| r.id.clone()),
+            first_req
+                .as_ref()
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
+            [300.0, 140.0],
+        );
+        if let crate::core::flow::FlowNodeKind::Request(ref mut cfg) = step1.kind {
+            cfg.extractions.push(OutputExtraction::json_path(
+                "$.data.token",
+                "access_token",
+                true,
+            ));
+            if let Some(ext) = cfg.extractions.first_mut() {
+                ext.required = false;
+            }
+        }
+        let cond = FlowNode::condition(
+            "HTTP 200?",
+            crate::core::flow::ConditionNodeConfig::default(),
+            [580.0, 140.0],
+        );
+        let end_ok = FlowNode::end("Success", EndOutcome::Success, [860.0, 80.0]);
+        let end_fail = FlowNode::end("Failed", EndOutcome::Failure, [860.0, 220.0]);
+
+        flow.edges = vec![
+            FlowEdge::new(&start.id, EdgePort::Out, &step1.id),
+            FlowEdge::new(&step1.id, EdgePort::Out, &cond.id),
+            FlowEdge::new(&cond.id, EdgePort::True, &end_ok.id),
+            FlowEdge::new(&cond.id, EdgePort::False, &end_fail.id),
+        ];
+        flow.nodes = vec![start, step1, cond, end_ok, end_fail];
+
+        let id = flow.id.clone();
+        match self.db.repo().upsert_flow(&flow) {
+            Ok(()) => {
+                self.reload_workspace_data();
+                self.select_flow(&id);
+                self.toast("Created sample flow", ToastKind::Success);
+            }
+            Err(e) => self.toast(e.user_message(), ToastKind::Error),
+        }
+    }
+
+    pub fn duplicate_flow(&mut self, flow_id: &str) {
+        let Some(mut copy) = self.flow_ws.flows.iter().find(|f| f.id == flow_id).cloned() else {
+            return;
+        };
+        let now = chrono::Utc::now();
+        copy.id = uuid::Uuid::new_v4().to_string();
+        copy.name = format!("{} (Copy)", copy.name);
+        copy.created_at = now;
+        copy.updated_at = now;
+        let new_id = copy.id.clone();
+        match self.db.repo().upsert_flow(&copy) {
+            Ok(()) => {
+                self.reload_workspace_data();
+                self.select_flow(&new_id);
+                self.toast(format!("Duplicated '{}'", copy.name), ToastKind::Success);
+            }
+            Err(e) => self.toast(e.user_message(), ToastKind::Error),
+        }
+    }
+
+    pub fn save_active_flow(&mut self) {
+        let Some(mut flow) = self.flow_ws.draft.clone() else {
+            return;
+        };
+        flow.updated_at = chrono::Utc::now();
+        match self.db.repo().upsert_flow(&flow) {
+            Ok(()) => {
+                self.flow_ws.draft = Some(flow.clone());
+                self.flow_ws.saved_snapshot = Some(flow.clone());
+                let known_ids = self.known_request_ids();
+                self.flow_ws.revalidate(&known_ids);
+                self.reload_workspace_data();
+                self.toast(format!("Saved flow '{}'", flow.name), ToastKind::Success);
+            }
+            Err(e) => self.toast(e.user_message(), ToastKind::Error),
+        }
+    }
+
+    pub fn validate_active_flow(&mut self) {
+        let known_ids = self.known_request_ids();
+        self.flow_ws.revalidate(&known_ids);
+        let errs = self.flow_ws.validation.error_count();
+        let warns = self.flow_ws.validation.warning_count();
+        self.flow_ws.show_validation_details = errs > 0 || warns > 0;
+        if errs == 0 && warns == 0 {
+            self.toast("Flow graph is valid", ToastKind::Success);
+        } else {
+            self.toast(
+                format!("Validation: {errs} error(s), {warns} warning(s)"),
+                if errs > 0 {
+                    ToastKind::Error
+                } else {
+                    ToastKind::Warning
+                },
+            );
+        }
+    }
+
+    pub fn request_run_active_flow(&mut self, single_node_id: Option<String>, ctx: &egui::Context) {
+        let mode = if single_node_id.is_some() {
+            FlowRunMode::Single
+        } else {
+            self.flow_ws
+                .draft
+                .as_ref()
+                .map(|f| f.iteration_settings.mode)
+                .unwrap_or(FlowRunMode::Single)
+        };
+        self.request_run_flow_with_options(single_node_id, mode, false, ctx);
+    }
+
+    pub fn request_run_flow_with_options(
+        &mut self,
+        single_node_id: Option<String>,
+        mode: FlowRunMode,
+        debug_mode: bool,
+        ctx: &egui::Context,
+    ) {
+        let Some(flow) = self.flow_ws.draft.clone() else {
+            return;
+        };
+        if self.flow_ws.is_running {
+            return;
+        }
+        let known_ids = self.known_request_ids();
+        self.flow_ws.revalidate(&known_ids);
+        if single_node_id.is_none() && !self.flow_ws.validation.is_valid() {
+            self.flow_ws.show_validation_details = true;
+            self.toast(
+                format!(
+                    "Fix {} graph validation error(s) before running.",
+                    self.flow_ws.validation.error_count()
+                ),
+                ToastKind::Error,
+            );
+            return;
+        }
+
+        let env_name = self.active_environment().map(|e| e.name.as_str());
+        let req_map = self.requests_by_id_map();
+        if let Some(reason) = requires_run_confirmation(&flow, env_name, &req_map) {
+            self.flow_ws.pending_run_confirmation = Some(PendingFlowRunConfirmation {
+                flow_id: flow.id,
+                flow_name: flow.name,
+                reason,
+                single_node_id,
+                mode,
+                debug_mode,
+            });
+            return;
+        }
+        self.start_flow_run_with_options(single_node_id, mode, debug_mode, ctx);
+    }
+
+    pub fn start_flow_run(&mut self, single_node_id: Option<String>, ctx: &egui::Context) {
+        let mode = if single_node_id.is_some() {
+            FlowRunMode::Single
+        } else {
+            self.flow_ws
+                .draft
+                .as_ref()
+                .map(|f| f.iteration_settings.mode)
+                .unwrap_or(FlowRunMode::Single)
+        };
+        self.start_flow_run_with_options(single_node_id, mode, false, ctx);
+    }
+
+    pub fn start_flow_run_with_options(
+        &mut self,
+        single_node_id: Option<String>,
+        mode: FlowRunMode,
+        debug_mode: bool,
+        ctx: &egui::Context,
+    ) {
+        let Some(flow) = self.flow_ws.draft.clone() else {
+            return;
+        };
+        if self.flow_ws.is_running {
+            return;
+        }
+        if self.flow_ws.is_dirty() {
+            self.save_active_flow();
+        }
+        let flow_id = flow.id.clone();
+        let env = self.active_environment().cloned();
+        let env_name = env.as_ref().map(|e| e.name.clone());
+
+        let initial_run = FlowRunResult::new_running(&flow, env_name);
+        let run_id = initial_run.run_id.clone();
+        let _ = self.db.repo().upsert_flow_run(&initial_run);
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let has_breakpoints = flow.nodes.iter().any(|n| n.breakpoint.any_enabled());
+        let use_debugger = debug_mode || has_breakpoints;
+        let (debug_tx, debug_rx) = if use_debugger {
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+
+        self.flow_ws.is_running = true;
+        self.flow_ws.active_run_cancel_tx = Some(cancel_tx);
+        self.flow_ws.debug_cmd_tx = debug_tx;
+        self.flow_ws.paused_snapshot = None;
+        self.flow_ws.iteration_progress = None;
+        self.flow_ws.current_run = Some(initial_run);
+        self.flow_ws.live_node_states.clear();
+        self.flow_ws.selected_result_node_id = single_node_id.clone();
+        self.flow_ws.bottom_open = true;
+        self.flow_ws
+            .latest_statuses
+            .insert(flow_id.clone(), FlowRunStatus::Running);
+
+        let seed_context = if single_node_id.is_some() {
+            self.flow_ws.last_runtime_context.clone()
+        } else {
+            None
+        };
+        let selected_row = Some(self.flow_ws.selected_dataset_row);
+
+        let input = FlowExecutionInput {
+            run_id: Some(run_id),
+            flow,
+            collections: self.collections.clone(),
+            active_environment: env,
+            global_variables: self.global_variables.clone(),
+            app_settings: self.settings.clone(),
+            runtime_inputs: self.flow_ws.runtime_inputs.clone(),
+            network_policy: None,
+            single_node_id,
+            seed_context,
+        };
+
+        let executor = self.executor.clone();
+        let tx = self.event_tx.clone();
+        let egui_ctx = ctx.clone();
+
+        self.runtime.spawn(async move {
+            let tx_prog = tx.clone();
+            let ctx_prog = egui_ctx.clone();
+            let flow_id_prog = flow_id.clone();
+            let (result, runtime_ctx) = execute_flow_batch(
+                &executor,
+                input,
+                mode,
+                selected_row,
+                debug_rx,
+                debug_mode,
+                cancel_rx,
+                move |event| {
+                    let _ = tx_prog.send(AppEvent::FlowProgress {
+                        flow_id: flow_id_prog.clone(),
+                        event,
+                    });
+                    ctx_prog.request_repaint();
+                },
+            )
+            .await;
+
+            let _ = tx.send(AppEvent::FlowRunCompleted {
+                flow_id,
+                result: Box::new(result),
+                runtime_ctx,
+            });
+            egui_ctx.request_repaint();
+        });
+    }
+
+    pub fn send_debug_command(&mut self, cmd: FlowDebugCommand) {
+        if let Some(ref tx) = self.flow_ws.debug_cmd_tx {
+            let _ = tx.try_send(cmd);
+        }
+        if matches!(cmd, FlowDebugCommand::StopSoft | FlowDebugCommand::StopHard) {
+            self.cancel_flow_run();
+        }
+    }
+
+    /// 1-click helper: extract a JSON path or Header from a node's API response into a Flow variable!
+    pub fn quick_add_extraction_to_node(
+        &mut self,
+        node_id: &str,
+        source: ExtractionSource,
+        selector: &str,
+        suggested_var: &str,
+    ) {
+        let var_name = sanitize_var_name(suggested_var);
+        let is_secret = is_likely_secret_key(&var_name);
+        self.flow_ws.push_undo();
+        let mut added = false;
+        if let Some(ref mut flow) = self.flow_ws.draft {
+            if let Some(node) = flow.node_mut(node_id) {
+                if let FlowNodeKind::Request(ref mut cfg) = node.kind {
+                    if let Some(existing) = cfg
+                        .extractions
+                        .iter_mut()
+                        .find(|e| e.source == source && e.selector == selector)
+                    {
+                        existing.variable_name = var_name.clone();
+                        existing.enabled = true;
+                        added = true;
+                    } else {
+                        cfg.extractions.push(OutputExtraction {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            source,
+                            selector: selector.to_string(),
+                            variable_name: var_name.clone(),
+                            is_secret,
+                            required: true,
+                            enabled: true,
+                        });
+                        added = true;
+                    }
+                }
+            }
+            if added && !flow.variables.iter().any(|v| v.key == var_name) {
+                let mut v = FlowVariable::new(&var_name, "");
+                v.is_secret = is_secret;
+                v.description = format!("Extracted from {selector}");
+                flow.variables.push(v);
+            }
+        }
+        if added {
+            let ids = self.known_request_ids();
+            self.flow_ws.revalidate(&ids);
+            self.toast(
+                format!(
+                    "Extracted '{selector}' -> {{{{{var_name}}}}}{}",
+                    if is_secret { " (secret)" } else { "" }
+                ),
+                ToastKind::Success,
+            );
+        }
+    }
+
+    /// 1-click helper: add an equality assertion directly from a response JSON leaf or Header!
+    pub fn quick_add_assertion_to_node(&mut self, node_id: &str, assertion: NodeAssertion) {
+        let lbl = assertion.label();
+        self.flow_ws.push_undo();
+        if let Some(ref mut flow) = self.flow_ws.draft {
+            if let Some(node) = flow.node_mut(node_id) {
+                if let FlowNodeKind::Request(ref mut cfg) = node.kind {
+                    cfg.assertions.push(NodeAssertionRule::new(assertion));
+                }
+            }
+        }
+        self.toast(format!("Added assertion: {lbl}"), ToastKind::Success);
+    }
+
+    pub fn delete_flow_run_record(&mut self, run_id: &str) {
+        if let Err(e) = self.db.repo().delete_flow_run(run_id) {
+            self.toast(e.user_message(), ToastKind::Error);
+            return;
+        }
+        if self
+            .flow_ws
+            .current_run
+            .as_ref()
+            .is_some_and(|r| r.run_id == run_id)
+        {
+            self.flow_ws.current_run = None;
+        }
+        if let Some(ref fid) = self.flow_ws.active_flow_id.clone() {
+            self.flow_ws.run_history = self.db.repo().list_flow_runs(fid, 50).unwrap_or_default();
+        }
+        self.toast("Deleted flow report", ToastKind::Success);
+    }
+
+    pub fn clear_active_flow_run_history(&mut self) {
+        let Some(fid) = self.flow_ws.active_flow_id.clone() else {
+            return;
+        };
+        if let Err(e) = self.db.repo().delete_flow_runs(&fid) {
+            self.toast(e.user_message(), ToastKind::Error);
+            return;
+        }
+        self.flow_ws.run_history.clear();
+        self.flow_ws.current_run = None;
+        self.flow_ws.compare_run_a = None;
+        self.flow_ws.compare_run_b = None;
+        self.flow_ws.compare_loaded_a = None;
+        self.flow_ws.compare_loaded_b = None;
+        self.toast("Cleared flow report history", ToastKind::Success);
+    }
+
+    pub fn load_compare_reports(&mut self) {
+        self.flow_ws.compare_loaded_a = self
+            .flow_ws
+            .compare_run_a
+            .as_deref()
+            .and_then(|id| self.db.repo().get_flow_run(id).ok().flatten());
+        self.flow_ws.compare_loaded_b = self
+            .flow_ws
+            .compare_run_b
+            .as_deref()
+            .and_then(|id| self.db.repo().get_flow_run(id).ok().flatten());
+    }
+
+    pub fn open_flow_export_wizard(&mut self, flow_id: &str) {
+        self.flow_ws.export_wizard = crate::app::flow_state::FlowExportWizardState {
+            open: true,
+            flow_id: flow_id.to_string(),
+            options: FlowExportOptions::default(),
+            status: None,
+            error: None,
+        };
+    }
+
+    pub fn execute_flow_export_wizard(&mut self) {
+        let flow_id = self.flow_ws.export_wizard.flow_id.clone();
+        let flow = if self.flow_ws.active_flow_id.as_deref() == Some(flow_id.as_str()) {
+            self.flow_ws.draft.clone()
+        } else {
+            self.flow_ws.flows.iter().find(|f| f.id == flow_id).cloned()
+        };
+        let Some(flow) = flow else {
+            self.flow_ws.export_wizard.error = Some("Flow not found.".to_string());
+            return;
+        };
+        let default_name = format!("{}.ruviaflow", sanitize_filename(&flow.name));
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("Ruvia Flow Package", &["ruviaflow"])
+            .save_file()
+        else {
+            return;
+        };
+        let env = self.active_environment();
+        match crate::core::flow::export_ruviaflow_package(
+            &flow,
+            &self.collections,
+            env,
+            &self.flow_ws.export_wizard.options,
+        ) {
+            Ok(content) => match write_ruviaflow_atomic(&path, &content) {
+                Ok(()) => {
+                    self.flow_ws.export_wizard.error = None;
+                    self.flow_ws.export_wizard.status =
+                        Some(format!("Exported native package to {}", path.display()));
+                    self.toast(
+                        format!("Exported {}.ruviaflow", sanitize_filename(&flow.name)),
+                        ToastKind::Success,
+                    );
+                }
+                Err(e) => self.flow_ws.export_wizard.error = Some(e.user_message()),
+            },
+            Err(e) => self.flow_ws.export_wizard.error = Some(e.user_message()),
+        }
+    }
+
+    pub fn open_flow_import_wizard(&mut self) {
+        self.flow_ws.import_wizard = crate::app::flow_state::FlowImportWizardState {
+            open: true,
+            file_path: String::new(),
+            inspection: None,
+            options: FlowImportOptions {
+                target_collection_id: self.collections.first().map(|c| c.collection.id.clone()),
+                ..Default::default()
+            },
+            error: None,
+        };
+    }
+
+    pub fn pick_ruviaflow_file_for_wizard(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Ruvia Flow Package (.ruviaflow)", &["ruviaflow", "json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.flow_ws.import_wizard.error = Some(format!("Failed to read file: {e}"));
+                return;
+            }
+        };
+        self.flow_ws.import_wizard.file_path = path.display().to_string();
+        let existing_names: HashSet<String> =
+            self.flow_ws.flows.iter().map(|f| f.name.clone()).collect();
+        let known_ids = self.known_request_ids();
+        match inspect_ruviaflow_package(&raw, &existing_names, &known_ids) {
+            Ok(insp) => {
+                self.flow_ws.import_wizard.options.override_name =
+                    Some(insp.package.flow.name.clone());
+                self.flow_ws.import_wizard.inspection = Some(insp);
+                self.flow_ws.import_wizard.error = None;
+            }
+            Err(e) => {
+                self.flow_ws.import_wizard.inspection = None;
+                self.flow_ws.import_wizard.error = Some(e.user_message());
+            }
+        }
+    }
+
+    pub fn confirm_ruviaflow_import_wizard(&mut self) {
+        let Some(insp) = self.flow_ws.import_wizard.inspection.clone() else {
+            return;
+        };
+        let existing_names: HashSet<String> =
+            self.flow_ws.flows.iter().map(|f| f.name.clone()).collect();
+        let known_ids = self.known_request_ids();
+        let mut opts = self.flow_ws.import_wizard.options.clone();
+
+        if opts.target_collection_id.is_none() && !insp.package.dependencies.requests.is_empty() {
+            let col = Collection::new(&self.active_workspace_id, "Imported Flow Requests");
+            let cid = col.id.clone();
+            if self.db.repo().upsert_collection(&col).is_ok() {
+                opts.target_collection_id = Some(cid);
+            }
+        }
+
+        let mat = materialize_ruviaflow_import(
+            &insp,
+            &self.active_workspace_id,
+            &existing_names,
+            &known_ids,
+            &opts,
+        );
+
+        let repo = self.db.repo();
+        for req in &mat.new_requests {
+            if let Err(e) = repo.upsert_request(req) {
+                self.flow_ws.import_wizard.error = Some(e.user_message());
+                return;
+            }
+        }
+        if let Err(e) = repo.upsert_flow(&mat.flow) {
+            self.flow_ws.import_wizard.error = Some(e.user_message());
+            return;
+        }
+
+        let name = mat.flow.name.clone();
+        let warn_count = mat.warnings.len();
+        self.flow_ws.import_wizard.open = false;
+        self.flow_ws.import_wizard.inspection = None;
+        self.reload_workspace_data();
+        self.toast(
+            if warn_count > 0 {
+                format!(
+                    "Imported flow '{name}' ({} request(s), {warn_count} warning(s)) — open from Flows list when ready.",
+                    mat.new_requests.len()
+                )
+            } else {
+                format!(
+                    "Imported flow '{name}' ({} request(s)) — open from Flows list when ready.",
+                    mat.new_requests.len()
+                )
+            },
+            if warn_count > 0 {
+                ToastKind::Warning
+            } else {
+                ToastKind::Success
+            },
+        );
+    }
+
+    pub fn cancel_flow_run(&mut self) {
+        if let Some(tx) = self.flow_ws.active_run_cancel_tx.as_ref() {
+            let _ = tx.send(true);
+            self.toast("Cancelling flow execution...", ToastKind::Warning);
+        }
+    }
+
+    pub fn clear_flow_run_result(&mut self) {
+        if self.flow_ws.is_running {
+            return;
+        }
+        self.flow_ws.current_run = None;
+        self.flow_ws.live_node_states.clear();
+        self.flow_ws.selected_result_node_id = None;
+    }
+
+    pub fn select_historical_flow_run(&mut self, run_id: &str) {
+        if let Ok(Some(run)) = self.db.repo().get_flow_run(run_id) {
+            self.flow_ws.live_node_states.clear();
+            for nr in &run.node_results {
+                self.flow_ws
+                    .live_node_states
+                    .insert(nr.node_id.clone(), nr.status);
+            }
+            self.flow_ws.selected_result_node_id = run
+                .node_results
+                .iter()
+                .find(|n| n.node_kind == "Request")
+                .map(|n| n.node_id.clone());
+            self.flow_ws.current_run = Some(run);
+            self.flow_ws.bottom_open = true;
+        }
+    }
+
+    pub fn open_request_from_flow(&mut self, request_id: &str) {
+        if let Some(req) = self.find_saved_request(request_id).cloned() {
+            self.open_request_in_tab(req);
+            self.sidebar_section = SidebarSection::Collections;
+        } else {
+            self.toast(
+                "Referenced request no longer exists in this workspace.",
+                ToastKind::Warning,
+            );
+        }
+    }
+
+    pub fn create_and_link_request_for_flow_node(&mut self, node_id: &str) {
+        let col_id = match self.collections.first() {
+            Some(c) => c.collection.id.clone(),
+            None => {
+                let col = Collection::new(&self.active_workspace_id, "Flow Requests");
+                let cid = col.id.clone();
+                if let Err(e) = self.db.repo().upsert_collection(&col) {
+                    self.toast(e.user_message(), ToastKind::Error);
+                    return;
+                }
+                cid
+            }
+        };
+        let node_name = self
+            .flow_ws
+            .draft
+            .as_ref()
+            .and_then(|f| f.node(node_id))
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| "Flow Request".to_string());
+        let mut req = ApiRequest::new(&node_name, HttpMethod::Get, "https://example.com");
+        req.collection_id = Some(col_id);
+        let req_id = req.id.clone();
+        if let Err(e) = self.db.repo().upsert_request(&req) {
+            self.toast(e.user_message(), ToastKind::Error);
+            return;
+        }
+        self.flow_ws.push_undo();
+        if let Some(ref mut flow) = self.flow_ws.draft {
+            if let Some(node) = flow.node_mut(node_id) {
+                if let crate::core::flow::FlowNodeKind::Request(ref mut cfg) = node.kind {
+                    cfg.request_id = Some(req_id.clone());
+                    cfg.cached_request_name = req.name.clone();
+                }
+            }
+        }
+        self.reload_workspace_data();
+        self.toast(
+            format!("Created & linked request '{}'", req.name),
+            ToastKind::Success,
+        );
+    }
+
+    pub fn export_flow_to_file(&mut self, flow_id: &str) {
+        self.open_flow_export_wizard(flow_id);
+    }
+
+    pub fn import_flow_from_file(&mut self) {
+        self.open_flow_import_wizard();
+    }
+}
+
+fn sanitize_var_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "extracted_var".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 

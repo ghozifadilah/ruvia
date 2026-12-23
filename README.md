@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/ilstration.jpeg" alt="Ruvia — API Development Workspace" width="380" />
+  <img src="assets/banner.png" alt="Ruvia — API Development Workspace" width="380" />
 </p>
 
 <h1 align="center">Ruvia</h1>
@@ -17,6 +17,23 @@
 <p align="center">
   <img src="assets/screenshot-dark.jpg" alt="Ruvia — Desktop Workspace (Obsidian & Chalk Dark Theme)" width="100%" />
 </p>
+
+## Request Flow Builder
+
+Design, test, debug, and automate multi-step API workflows visually on an interactive node canvas — completely local-first, reusing Ruvia's core `HttpExecutor`, `VariableResolver`, and AES-256-GCM secret store.
+
+<p align="center">
+  <img src="assets/ruvia-flow.png" alt="Ruvia — Request Flow Builder Canvas, Conditional Branching & Live Run Results" width="100%" />
+</p>
+
+- **Visual Node Canvas & Conditional Branching:** Connect `Start`, `Request`, `Condition` (`True` / `False` branches), and `End` (`Success` / `Failure`) nodes with zoom, pan, fit, auto-layout, minimap, undo/redo, and pre-run graph/cycle validation.
+- **Flow-Local Request & Header Overrides:** Override HTTP method, URL, headers (merge or replace), query params, auth, and body strictly inside a Flow — or build custom Flow-only requests — **without ever modifying saved requests in your Collections**.
+- **1-Click Variable & Assertion Extraction:** Browse any node response in the interactive **JSON Tree (`+ Extract`)** or **Headers** view and click `+ Var` / `+ Assert` on any field (or use **Quick Pick from Last Response** in the Inspector).
+- **Test Data / Dataset & Iteration Runner:** Run manual tables or import **CSV** / **JSON** datasets with column-to-variable mapping, type validation, strict per-iteration variable isolation, bounded repeat modes, and configurable delays.
+- **Setup & Teardown Lifecycle:** Deterministic `Setup → Main Flow → Teardown → Final Report` lifecycle that attempts cleanup even on main-flow failures, with `require_created_var` safety guards and Dry-Run Preview.
+- **JSON Schema & Performance Assertions:** Strict pure-Rust JSON Schema validation (`Draft 2020-12 / Draft-07` core subset, zero coercion) plus `ResponseTimeLessThan`, `ResponseSizeLessThan`, and `TotalFlowDurationLessThan` performance thresholds reported separately from HTTP/Business assertions.
+- **Live Flow Debugger:** Set breakpoints (`Before`, `After`, `On Failure`, `On Assertion Failure`), pause/continue/step/soft-stop/hard-stop, and inspect redacted resolved requests and live runtime variables.
+- **Persistent Test Reports & Native `.ruviaflow` Packages:** Filterable run history with side-by-side **Report A vs B** comparison, optional body retention (off by default), and native `.ruviaflow` export/import wizards that strip secrets and safely remap UUIDs.
 
 ## Key Features
 
@@ -77,18 +94,19 @@ src/
 ├── security/               # AES-256-GCM SecretStore & log/header redaction
 ├── settings/               # Theme, layout, proxy, history, network & MCP settings
 ├── history/                # Request history model & secret sanitization
-├── mcp/                    # Transport-agnostic MCP service, 23 tools, policy & network guard
+├── mcp/                    # Transport-agnostic MCP service, 32 tools (incl. 9 Flow tools), policy & network guard
 ├── core/
 │   ├── collection/         # Workspace, Collection, Folder, MoveItem & validation
 │   ├── environment/        # 4-tier variable resolver (Request → Collection → Env → Global)
+│   ├── flow/               # Request Flow Builder models, validation, engine, JSON Schema & .ruviaflow package
 │   ├── request/            # HTTP methods, query parsing, bodies & auth models
 │   ├── response/           # Response model, cookies, content detection & search
 │   ├── testing/            # Declarative assertions & runner summary models
 │   └── import_export/      # HAR, Postman v2.1, OpenAPI 3.x, cURL & Native backup
-├── network/                # Async HttpExecutor, redirect-hop guard, auth & proxy builder
-├── storage/                # Database handle, migrations (v1–v4) & repositories
-├── app/                    # AppController, state, undo, live DB sync & event channel
-└── ui/                     # Theme tokens, vector icons, branding, layout & screens
+├── network/                # Async HttpExecutor, redirect-hop guard, auth, proxy & self-updater
+├── storage/                # Database handle, migrations (v1–v6) & repositories
+├── app/                    # AppController, state, flow state, undo, live DB sync & event channel
+└── ui/                     # Theme tokens, vector icons, branding, layout, request & flow screens
 packaging/
 ├── windows/                # Inno Setup 6 installer (`ruvia.iss`) & build script
 ├── macos/                  # Universal `.app` & `.dmg` packager (`build-dmg.sh`)
@@ -176,7 +194,7 @@ On Windows, the release executable is generated at `target\release\ruvia.exe` wi
 - **Portable mode:** Place an empty `portable.flag` file beside the executable to store data in `./data` instead.
 - **Secret encryption:** Secret environment, global, and collection variables are encrypted at rest using **AES-256-GCM** with a local random 32-byte key (`master.key`). Back up `ruvia.db` and `master.key` together to keep secrets decryptable.
 - **Privacy:** Zero telemetry, no cloud sync, TLS verification enabled by default, sensitive headers redacted from logs and history, and response HTML/JS is never executed.
-- **Migrations:** Database migrations live in `src/storage/migrations/` (`001_initial_schema`, `002_favorites_and_pins`, `003_collection_sort_order`). Existing databases are automatically backed up to `*.bak.<timestamp>` before upgrading.
+- **Migrations:** Database migrations live in `src/storage/migrations/` (`001_initial_schema` through `006_flow_part2`). Existing databases are automatically backed up to `*.bak.<timestamp>` before upgrading.
 
 ## Import / Export Compatibility
 
@@ -197,7 +215,7 @@ On Windows, the release executable is generated at `target\release\ruvia.exe` wi
 
 ## MCP Integration (Local STDIO)
 
-Ruvia includes an optional, **disabled-by-default**, local-first **Model Context Protocol (MCP)** server (`ruvia-mcp`) over **STDIO** (JSON-RPC 2.0) — no open TCP ports and no cloud dependency — exposing **23 tools** across workspaces, collections, **folders** (`create_folder`, `update_folder`, `move_folder`, `delete_folder`), requests, cURL import, environments, history, execution, and cancellation.
+Ruvia includes an optional, **disabled-by-default**, local-first **Model Context Protocol (MCP)** server (`ruvia-mcp`) over **STDIO** (JSON-RPC 2.0) — no open TCP ports and no cloud dependency — exposing **32 tools** across workspaces, collections, **folders** (`create_folder`, `update_folder`, `move_folder`, `delete_folder`), requests, cURL import, environments, history, execution, cancellation, and **Request Flows** (`list_flows`, `get_flow`, `create_flow`, `update_flow`, `delete_flow`, `validate_flow`, `run_flow`, `list_flow_runs`, `get_flow_run`).
 
 1. Open **Settings → Integrations** (or run `MCP Integration Settings` from the Command Palette `Ctrl+K`).
 2. Toggle **Enable local MCP integration (STDIO)** and configure granular permissions (**Read**, **Create**, **Edit**, **Execute**, **Delete**).

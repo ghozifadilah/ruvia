@@ -1,13 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 use crate::core::collection::{Collection, Folder};
 use crate::core::environment::{Environment, Variable, VariableResolver};
+use crate::core::flow::{
+    execute_flow_batch, flow_path_summary, requires_run_confirmation, validate_flow, Flow,
+    FlowAssertionRule, FlowDataset, FlowEdge, FlowExecutionInput, FlowExecutionSettings,
+    FlowIterationSettings, FlowLifecycleStep, FlowNode, FlowNodeKind, FlowRunMode, FlowRunResult,
+    FlowSchemaDefinition, FlowVariable,
+};
 use crate::core::import_export::curl::parse_curl;
 use crate::core::request::{ApiRequest, HttpMethod, KeyValuePair, RequestBody};
 use crate::errors::AppError;
@@ -18,8 +24,9 @@ use crate::mcp::policy::{
     check_execution_confirmation, check_permission, McpPermission, PolicyError,
 };
 use crate::mcp::redaction::{
-    redact_environment_for_mcp, redact_history_entry_for_mcp, redact_request_for_mcp,
-    redact_response_for_mcp, redact_url_query, sanitize_activity_summary,
+    redact_environment_for_mcp, redact_flow_for_mcp, redact_flow_run_for_mcp,
+    redact_history_entry_for_mcp, redact_request_for_mcp, redact_response_for_mcp,
+    redact_url_query, sanitize_activity_summary,
 };
 use crate::mcp::{McpActivityEntry, McpActivityStatus};
 use crate::network::HttpExecutor;
@@ -83,6 +90,7 @@ pub struct McpService {
 
 impl McpService {
     pub fn new(db: Database) -> Self {
+        let _ = db.repo().mark_interrupted_flow_runs();
         Self {
             db,
             executor: HttpExecutor::new(),
@@ -187,6 +195,15 @@ impl McpService {
             "send_raw_request" => self.handle_send_raw_request(args, settings).await,
             "run_collection" => self.handle_run_collection(args, settings).await,
             "cancel_execution" => self.handle_cancel_execution(args, settings),
+            "list_flows" => self.handle_list_flows(args, settings),
+            "get_flow" => self.handle_get_flow(args, settings),
+            "create_flow" => self.handle_create_flow(args, settings),
+            "update_flow" => self.handle_update_flow(args, settings),
+            "delete_flow" => self.handle_delete_flow(args, settings),
+            "validate_flow" => self.handle_validate_flow(args, settings),
+            "run_flow" => self.handle_run_flow(args, settings).await,
+            "list_flow_runs" => self.handle_list_flow_runs(args, settings),
+            "get_flow_run" => self.handle_get_flow_run(args, settings),
             other => (
                 McpToolOutput::err("unknown_tool", format!("Unknown MCP tool '{other}'.")),
                 McpActivityStatus::Error,
@@ -2047,6 +2064,755 @@ impl McpService {
             Vec::new(),
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Request Flow Builder MCP Handlers (9 tools)
+    // -------------------------------------------------------------------------
+
+    fn known_request_ids_for_workspace(&self, workspace_id: &str) -> HashSet<String> {
+        self.db
+            .repo()
+            .load_collection_trees(workspace_id)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|c| c.requests.into_iter().map(|r| r.id))
+            .collect()
+    }
+
+    fn handle_list_flows(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Read, "list_flows") {
+            return denied;
+        }
+        let ws_id = match self.resolve_workspace_id(args, settings) {
+            Ok(id) => id,
+            Err(e) => return err_tuple("not_found", e),
+        };
+        let repo = self.db.repo();
+        let flows = match repo.list_flows(&ws_id) {
+            Ok(f) => f,
+            Err(e) => return err_tuple("database_error", e),
+        };
+        let statuses = repo.latest_flow_run_statuses(&ws_id).unwrap_or_default();
+        let items: Vec<Value> = flows
+            .iter()
+            .map(|f| {
+                json!({
+                    "id": f.id,
+                    "workspace_id": f.workspace_id,
+                    "name": f.name,
+                    "description": f.description,
+                    "tags": f.tags,
+                    "path_summary": flow_path_summary(f),
+                    "node_count": f.nodes.len(),
+                    "edge_count": f.edges.len(),
+                    "variable_count": f.variables.len(),
+                    "assertion_count": f.assertions.len(),
+                    "last_run_status": statuses.get(&f.id).map(|s| s.as_db_str()),
+                    "updated_at": f.updated_at.to_rfc3339(),
+                })
+            })
+            .collect();
+        let summary = format!("Listed {} flow(s)", items.len());
+        (
+            McpToolOutput::ok(json!({ "workspace_id": ws_id, "flows": items })),
+            McpActivityStatus::Ok,
+            summary,
+            Vec::new(),
+        )
+    }
+
+    fn handle_get_flow(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Read, "get_flow") {
+            return denied;
+        }
+        let flow_id = match req_str(args, "flow_id") {
+            Ok(id) => id,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+        let flow = match self.db.repo().get_flow(&flow_id) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                return err_tuple("not_found", AppError::NotFound(format!("flow '{flow_id}'")))
+            }
+            Err(e) => return err_tuple("database_error", e),
+        };
+        let known_ids = self.known_request_ids_for_workspace(&flow.workspace_id);
+        let validation = validate_flow(&flow, &known_ids);
+        let payload = redact_flow_for_mcp(&flow, &validation);
+        let summary = format!("Read flow '{}'", flow.name);
+        (
+            McpToolOutput::ok(payload),
+            McpActivityStatus::Ok,
+            summary,
+            flow.secret_values(),
+        )
+    }
+
+    fn handle_create_flow(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Create, "create_flow") {
+            return denied;
+        }
+        let ws_id = match self.resolve_workspace_id(args, settings) {
+            Ok(id) => id,
+            Err(e) => return err_tuple("not_found", e),
+        };
+        let name = match req_str(args, "name") {
+            Ok(n) => n,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+
+        let mut flow = if args.get("nodes").is_some() {
+            Flow::empty(&ws_id, &name)
+        } else {
+            Flow::new(&ws_id, &name)
+        };
+
+        if let Some(desc) = args.get("description").and_then(Value::as_str) {
+            flow.description = desc.to_string();
+        }
+        if let Some(tags_val) = args.get("tags") {
+            match serde_json::from_value::<Vec<String>>(tags_val.clone()) {
+                Ok(tags) => flow.tags = tags,
+                Err(e) => {
+                    return err_tuple(
+                        "validation_error",
+                        AppError::Validation(format!("Invalid 'tags': {e}")),
+                    );
+                }
+            }
+        }
+        if let Some(nodes_val) = args.get("nodes") {
+            match parse_flow_nodes(nodes_val) {
+                Ok(nodes) => flow.nodes = nodes,
+                Err(e) => return err_tuple("validation_error", e),
+            }
+        }
+        if let Some(edges_val) = args.get("edges") {
+            match parse_flow_edges(edges_val) {
+                Ok(edges) => flow.edges = edges,
+                Err(e) => return err_tuple("validation_error", e),
+            }
+        }
+        if let Some(vars_val) = args.get("variables") {
+            match parse_flow_variables(vars_val, &[]) {
+                Ok(vars) => flow.variables = vars,
+                Err(e) => return err_tuple("validation_error", e),
+            }
+        }
+        if let Some(asserts_val) = args.get("assertions") {
+            match serde_json::from_value::<Vec<FlowAssertionRule>>(asserts_val.clone()) {
+                Ok(a) => flow.assertions = a,
+                Err(e) => {
+                    return err_tuple(
+                        "validation_error",
+                        AppError::Validation(format!("Invalid 'assertions': {e}")),
+                    );
+                }
+            }
+        }
+        if let Some(settings_val) = args.get("settings") {
+            match serde_json::from_value::<FlowExecutionSettings>(settings_val.clone()) {
+                Ok(s) => flow.settings = s,
+                Err(e) => {
+                    return err_tuple(
+                        "validation_error",
+                        AppError::Validation(format!("Invalid 'settings': {e}")),
+                    );
+                }
+            }
+        }
+        if let Err(e) = apply_part2_flow_fields(&mut flow, args) {
+            return err_tuple("validation_error", e);
+        }
+
+        if let Err(e) = self.db.repo().upsert_flow(&flow) {
+            return err_tuple("database_error", e);
+        }
+        let known_ids = self.known_request_ids_for_workspace(&ws_id);
+        let validation = validate_flow(&flow, &known_ids);
+        let payload = redact_flow_for_mcp(&flow, &validation);
+        let summary = format!("Created flow '{}' ({} nodes)", flow.name, flow.nodes.len());
+        (
+            McpToolOutput::ok(payload),
+            McpActivityStatus::Ok,
+            summary,
+            flow.secret_values(),
+        )
+    }
+
+    fn handle_update_flow(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Edit, "update_flow") {
+            return denied;
+        }
+        let flow_id = match req_str(args, "flow_id") {
+            Ok(id) => id,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+        let mut flow = match self.db.repo().get_flow(&flow_id) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                return err_tuple("not_found", AppError::NotFound(format!("flow '{flow_id}'")))
+            }
+            Err(e) => return err_tuple("database_error", e),
+        };
+        let existing_vars = flow.variables.clone();
+
+        if let Some(name) = opt_str(args, "name") {
+            flow.name = name;
+        }
+        if let Some(desc) = args.get("description").and_then(Value::as_str) {
+            flow.description = desc.to_string();
+        }
+        if let Some(tags_val) = args.get("tags") {
+            match serde_json::from_value::<Vec<String>>(tags_val.clone()) {
+                Ok(tags) => flow.tags = tags,
+                Err(e) => {
+                    return err_tuple(
+                        "validation_error",
+                        AppError::Validation(format!("Invalid 'tags': {e}")),
+                    );
+                }
+            }
+        }
+        if let Some(nodes_val) = args.get("nodes") {
+            match parse_flow_nodes(nodes_val) {
+                Ok(nodes) => flow.nodes = nodes,
+                Err(e) => return err_tuple("validation_error", e),
+            }
+        }
+        if let Some(edges_val) = args.get("edges") {
+            match parse_flow_edges(edges_val) {
+                Ok(edges) => flow.edges = edges,
+                Err(e) => return err_tuple("validation_error", e),
+            }
+        }
+        if let Some(vars_val) = args.get("variables") {
+            match parse_flow_variables(vars_val, &existing_vars) {
+                Ok(vars) => flow.variables = vars,
+                Err(e) => return err_tuple("validation_error", e),
+            }
+        }
+        if let Some(asserts_val) = args.get("assertions") {
+            match serde_json::from_value::<Vec<FlowAssertionRule>>(asserts_val.clone()) {
+                Ok(a) => flow.assertions = a,
+                Err(e) => {
+                    return err_tuple(
+                        "validation_error",
+                        AppError::Validation(format!("Invalid 'assertions': {e}")),
+                    );
+                }
+            }
+        }
+        if let Some(settings_val) = args.get("settings") {
+            match serde_json::from_value::<FlowExecutionSettings>(settings_val.clone()) {
+                Ok(s) => flow.settings = s,
+                Err(e) => {
+                    return err_tuple(
+                        "validation_error",
+                        AppError::Validation(format!("Invalid 'settings': {e}")),
+                    );
+                }
+            }
+        }
+        if let Err(e) = apply_part2_flow_fields(&mut flow, args) {
+            return err_tuple("validation_error", e);
+        }
+
+        if let Err(e) = self.db.repo().upsert_flow(&flow) {
+            return err_tuple("database_error", e);
+        }
+        let known_ids = self.known_request_ids_for_workspace(&flow.workspace_id);
+        let validation = validate_flow(&flow, &known_ids);
+        let payload = redact_flow_for_mcp(&flow, &validation);
+        let summary = format!("Updated flow '{}' ({} nodes)", flow.name, flow.nodes.len());
+        (
+            McpToolOutput::ok(payload),
+            McpActivityStatus::Ok,
+            summary,
+            flow.secret_values(),
+        )
+    }
+
+    fn handle_delete_flow(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Delete, "delete_flow") {
+            return denied;
+        }
+        let flow_id = match req_str(args, "flow_id") {
+            Ok(id) => id,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+        let confirmed = args
+            .get("confirmed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let flow = match self.db.repo().get_flow(&flow_id) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                return err_tuple("not_found", AppError::NotFound(format!("flow '{flow_id}'")))
+            }
+            Err(e) => return err_tuple("database_error", e),
+        };
+
+        let preview = json!({
+            "flow_id": flow.id,
+            "name": flow.name,
+            "node_count": flow.nodes.len(),
+            "edge_count": flow.edges.len(),
+        });
+        if let Err(err) = check_delete_confirmation_for("deleting flow", confirmed, preview) {
+            let msg = err.to_message();
+            return (
+                McpToolOutput::policy(err),
+                McpActivityStatus::Denied,
+                msg,
+                Vec::new(),
+            );
+        }
+
+        if let Err(e) = self.db.repo().delete_flow(&flow_id) {
+            return err_tuple("database_error", e);
+        }
+        let summary = format!("Deleted flow '{}'", flow.name);
+        (
+            McpToolOutput::ok(json!({ "deleted": true, "flow_id": flow_id, "name": flow.name })),
+            McpActivityStatus::Ok,
+            summary,
+            Vec::new(),
+        )
+    }
+
+    fn handle_validate_flow(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Read, "validate_flow") {
+            return denied;
+        }
+        let flow_id = match req_str(args, "flow_id") {
+            Ok(id) => id,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+        let flow = match self.db.repo().get_flow(&flow_id) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                return err_tuple("not_found", AppError::NotFound(format!("flow '{flow_id}'")))
+            }
+            Err(e) => return err_tuple("database_error", e),
+        };
+        let known_ids = self.known_request_ids_for_workspace(&flow.workspace_id);
+        let report = validate_flow(&flow, &known_ids);
+        let summary = format!(
+            "Validated flow '{}': {} error(s), {} warning(s)",
+            flow.name,
+            report.error_count(),
+            report.warning_count()
+        );
+        (
+            McpToolOutput::ok(json!({
+                "flow_id": flow.id,
+                "name": flow.name,
+                "is_valid": report.is_valid(),
+                "error_count": report.error_count(),
+                "warning_count": report.warning_count(),
+                "issues": report.issues,
+            })),
+            McpActivityStatus::Ok,
+            summary,
+            Vec::new(),
+        )
+    }
+
+    async fn handle_run_flow(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Execute, "run_flow") {
+            return denied;
+        }
+        let flow_id = match req_str(args, "flow_id") {
+            Ok(id) => id,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+        let confirmed = args
+            .get("confirmed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let env_override_id = opt_str(args, "environment_id");
+        let exec_id = opt_str(args, "execution_id").unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let mut runtime_inputs = HashMap::new();
+        if let Some(inputs_obj) = args.get("runtime_inputs").and_then(Value::as_object) {
+            for (k, v) in inputs_obj {
+                let val_str = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                runtime_inputs.insert(k.clone(), val_str);
+            }
+        }
+
+        let repo = self.db.repo();
+        let flow = match repo.get_flow(&flow_id) {
+            Ok(Some(f)) => f,
+            Ok(None) => {
+                return err_tuple("not_found", AppError::NotFound(format!("flow '{flow_id}'")))
+            }
+            Err(e) => return err_tuple("database_error", e),
+        };
+        let collections = repo
+            .load_collection_trees(&flow.workspace_id)
+            .unwrap_or_default();
+        let envs = repo
+            .list_environments(&flow.workspace_id)
+            .unwrap_or_default();
+        let global_variables = repo.list_global_variables().unwrap_or_default();
+
+        let active_env: Option<Environment> = env_override_id
+            .as_deref()
+            .or(settings.active_environment_id.as_deref())
+            .and_then(|eid| envs.into_iter().find(|e| e.id == eid));
+
+        let req_map: HashMap<String, ApiRequest> = collections
+            .iter()
+            .flat_map(|c| c.requests.iter().map(|r| (r.id.clone(), r.clone())))
+            .collect();
+
+        // Check confirmation policy for every HTTP method inside enabled Request nodes AND Production warning.
+        for node in &flow.nodes {
+            if !node.enabled {
+                continue;
+            }
+            if let FlowNodeKind::Request(cfg) = &node.kind {
+                if let Some(req) = cfg.request_id.as_deref().and_then(|id| req_map.get(id)) {
+                    let preview = json!({
+                        "flow_id": flow.id,
+                        "flow_name": flow.name,
+                        "node_name": node.name,
+                        "method": req.method.as_str(),
+                        "environment": active_env.as_ref().map(|e| e.name.as_str()),
+                    });
+                    if let Err(err) = check_execution_confirmation(
+                        &settings.mcp,
+                        &req.method,
+                        confirmed,
+                        "running flow",
+                        preview,
+                    ) {
+                        let msg = err.to_message();
+                        return (
+                            McpToolOutput::policy(err),
+                            McpActivityStatus::Denied,
+                            msg,
+                            Vec::new(),
+                        );
+                    }
+                }
+            }
+        }
+        if !confirmed {
+            if let Some(reason) = requires_run_confirmation(
+                &flow,
+                active_env.as_ref().map(|e| e.name.as_str()),
+                &req_map,
+            ) {
+                let err = PolicyError::ConfirmationRequired {
+                    action: "running flow".to_string(),
+                    reason,
+                    preview: json!({
+                        "flow_id": flow.id,
+                        "flow_name": flow.name,
+                        "environment": active_env.as_ref().map(|e| e.name.as_str()),
+                    }),
+                };
+                let msg = err.to_message();
+                return (
+                    McpToolOutput::policy(err),
+                    McpActivityStatus::Denied,
+                    msg,
+                    Vec::new(),
+                );
+            }
+        }
+
+        // Register cancellable execution via existing `active_executions` registry.
+        let (oneshot_tx, oneshot_rx) = oneshot::channel::<()>();
+        let (watch_tx, watch_rx) = watch::channel(false);
+        if let Ok(mut map) = self.active_executions.lock() {
+            map.insert(exec_id.clone(), oneshot_tx);
+        }
+        let _guard = ExecutionGuard {
+            map: self.active_executions.clone(),
+            id: exec_id.clone(),
+        };
+        let bridge = tokio::spawn(async move {
+            if oneshot_rx.await.is_ok() {
+                let _ = watch_tx.send(true);
+            }
+        });
+
+        let mut app_settings = settings.clone();
+        app_settings.default_timeout_ms = settings.mcp.default_timeout_ms;
+        let network_policy = NetworkGuardPolicy {
+            allow_private_networks: settings.mcp.allow_private_networks,
+        };
+
+        let running_placeholder =
+            FlowRunResult::new_running(&flow, active_env.as_ref().map(|e| e.name.clone()));
+        let run_id = running_placeholder.run_id.clone();
+        let _ = repo.upsert_flow_run(&running_placeholder);
+
+        let input = FlowExecutionInput {
+            run_id: Some(run_id),
+            flow: flow.clone(),
+            collections,
+            active_environment: active_env,
+            global_variables,
+            app_settings,
+            runtime_inputs,
+            network_policy: Some(network_policy),
+            single_node_id: None,
+            seed_context: None,
+        };
+
+        let mode = args
+            .get("run_mode")
+            .and_then(|v| serde_json::from_value::<FlowRunMode>(v.clone()).ok())
+            .unwrap_or(FlowRunMode::Single);
+        let row_index = args
+            .get("dataset_row_index")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+
+        let (result, runtime_ctx) = execute_flow_batch(
+            &self.executor,
+            input,
+            mode,
+            row_index,
+            None,
+            false,
+            watch_rx,
+            |_| {},
+        )
+        .await;
+        bridge.abort();
+
+        let _ = repo.upsert_flow_run(&result);
+        let mut all_secrets = self.collect_workspace_secrets(&flow.workspace_id, None);
+        all_secrets.extend(runtime_ctx.all_secret_values());
+
+        let mut payload = redact_flow_run_for_mcp(&result, settings.mcp.max_response_bytes);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("execution_id".to_string(), json!(exec_id));
+        }
+        let status = match result.status {
+            crate::core::flow::FlowRunStatus::Cancelled => McpActivityStatus::Cancelled,
+            crate::core::flow::FlowRunStatus::Passed => McpActivityStatus::Ok,
+            _ => McpActivityStatus::Error,
+        };
+        let summary = format!(
+            "Ran flow '{}': {} ({} pass / {} fail, {} ms)",
+            result.flow_name,
+            result.status.label(),
+            result.passed_nodes,
+            result.failed_nodes,
+            result.total_duration_ms
+        );
+        (McpToolOutput::ok(payload), status, summary, all_secrets)
+    }
+
+    fn handle_list_flow_runs(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Read, "list_flow_runs") {
+            return denied;
+        }
+        let flow_id = match req_str(args, "flow_id") {
+            Ok(id) => id,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 50) as usize;
+        let runs = match self.db.repo().list_flow_runs(&flow_id, limit) {
+            Ok(r) => r,
+            Err(e) => return err_tuple("database_error", e),
+        };
+        let summary = format!("Listed {} flow run(s)", runs.len());
+        (
+            McpToolOutput::ok(json!({ "flow_id": flow_id, "runs": runs })),
+            McpActivityStatus::Ok,
+            summary,
+            Vec::new(),
+        )
+    }
+
+    fn handle_get_flow_run(
+        &self,
+        args: &Value,
+        settings: &AppSettings,
+    ) -> (McpToolOutput, McpActivityStatus, String, Vec<String>) {
+        if let Some(denied) = Self::require_perm(settings, McpPermission::Read, "get_flow_run") {
+            return denied;
+        }
+        let run_id = match req_str(args, "run_id") {
+            Ok(id) => id,
+            Err(e) => return err_tuple("validation_error", e),
+        };
+        let run = match self.db.repo().get_flow_run(&run_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                return err_tuple(
+                    "not_found",
+                    AppError::NotFound(format!("flow run '{run_id}'")),
+                )
+            }
+            Err(e) => return err_tuple("database_error", e),
+        };
+        let payload = redact_flow_run_for_mcp(&run, settings.mcp.max_response_bytes);
+        let summary = format!("Read flow run '{}' ({})", run.flow_name, run.status.label());
+        (
+            McpToolOutput::ok(payload),
+            McpActivityStatus::Ok,
+            summary,
+            Vec::new(),
+        )
+    }
+}
+
+fn apply_part2_flow_fields(flow: &mut Flow, args: &Value) -> Result<(), AppError> {
+    if let Some(v) = args.get("schemas") {
+        flow.schemas = serde_json::from_value::<Vec<FlowSchemaDefinition>>(v.clone())
+            .map_err(|e| AppError::Validation(format!("Invalid 'schemas': {e}")))?;
+    }
+    if let Some(v) = args.get("setup_steps") {
+        flow.setup_steps = serde_json::from_value::<Vec<FlowLifecycleStep>>(v.clone())
+            .map_err(|e| AppError::Validation(format!("Invalid 'setup_steps': {e}")))?;
+    }
+    if let Some(v) = args.get("teardown_steps") {
+        flow.teardown_steps = serde_json::from_value::<Vec<FlowLifecycleStep>>(v.clone())
+            .map_err(|e| AppError::Validation(format!("Invalid 'teardown_steps': {e}")))?;
+    }
+    if let Some(v) = args.get("dataset") {
+        flow.dataset = serde_json::from_value::<FlowDataset>(v.clone())
+            .map_err(|e| AppError::Validation(format!("Invalid 'dataset': {e}")))?;
+    }
+    if let Some(v) = args.get("iteration_settings") {
+        flow.iteration_settings = serde_json::from_value::<FlowIterationSettings>(v.clone())
+            .map_err(|e| AppError::Validation(format!("Invalid 'iteration_settings': {e}")))?;
+    }
+    Ok(())
+}
+
+fn parse_flow_nodes(value: &Value) -> Result<Vec<FlowNode>, AppError> {
+    let arr = value
+        .as_array()
+        .ok_or_else(|| AppError::Validation("Field 'nodes' must be an array".to_string()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let mut obj = item.clone();
+        if let Some(map) = obj.as_object_mut() {
+            if !map.contains_key("id")
+                || map
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                map.insert("id".to_string(), json!(Uuid::new_v4().to_string()));
+            }
+        }
+        let node: FlowNode = serde_json::from_value(obj)
+            .map_err(|e| AppError::Validation(format!("Invalid nodes[{idx}]: {e}")))?;
+        out.push(node);
+    }
+    Ok(out)
+}
+
+fn parse_flow_edges(value: &Value) -> Result<Vec<FlowEdge>, AppError> {
+    let arr = value
+        .as_array()
+        .ok_or_else(|| AppError::Validation("Field 'edges' must be an array".to_string()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let mut obj = item.clone();
+        if let Some(map) = obj.as_object_mut() {
+            if !map.contains_key("id")
+                || map
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                map.insert("id".to_string(), json!(Uuid::new_v4().to_string()));
+            }
+        }
+        let edge: FlowEdge = serde_json::from_value(obj)
+            .map_err(|e| AppError::Validation(format!("Invalid edges[{idx}]: {e}")))?;
+        out.push(edge);
+    }
+    Ok(out)
+}
+
+fn parse_flow_variables(
+    value: &Value,
+    existing: &[FlowVariable],
+) -> Result<Vec<FlowVariable>, AppError> {
+    let arr = value
+        .as_array()
+        .ok_or_else(|| AppError::Validation("Field 'variables' must be an array".to_string()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let mut obj = item.clone();
+        if let Some(map) = obj.as_object_mut() {
+            if !map.contains_key("id")
+                || map
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                map.insert("id".to_string(), json!(Uuid::new_v4().to_string()));
+            }
+        }
+        let mut var: FlowVariable = serde_json::from_value(obj)
+            .map_err(|e| AppError::Validation(format!("Invalid variables[{idx}]: {e}")))?;
+        // Preserve existing encrypted secret if MCP caller sends "[REDACTED]" back untouched.
+        if var.is_secret && var.default_value == "[REDACTED]" {
+            if let Some(prev) = existing
+                .iter()
+                .find(|e| e.id == var.id || (!var.key.is_empty() && e.key == var.key))
+            {
+                var.default_value = prev.default_value.clone();
+            } else {
+                var.default_value.clear();
+            }
+        }
+        out.push(var);
+    }
+    Ok(out)
 }
 
 fn folder_to_json(folder: &Folder) -> Value {

@@ -1,3 +1,8 @@
+pub mod flow_canvas;
+pub mod flow_inspector;
+pub mod flow_results;
+pub mod flow_wizards;
+pub mod flow_workspace;
 pub mod import_export_modal;
 pub mod mcp_settings;
 pub mod modals;

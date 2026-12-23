@@ -40,17 +40,18 @@ struct SidebarActions {
 }
 
 pub fn render_sidebar(ui: &mut Ui, app: &mut AppController, palette: ThemePalette) {
-    // Segmented section switcher: Collections | Envs | History
+    // Segmented section switcher: Collections | Flows | Envs | History
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let tabs = [
-            (SidebarSection::Collections, "Collections"),
-            (SidebarSection::Environments, "Envs"),
-            (SidebarSection::History, "History"),
+            (SidebarSection::Collections, "Collections", 0.31_f32),
+            (SidebarSection::Flows, "Flows", 0.22_f32),
+            (SidebarSection::Environments, "Envs", 0.21_f32),
+            (SidebarSection::History, "History", 0.26_f32),
         ];
-        let total_w = ui.available_width();
-        let tab_w = (total_w - 4.0) / 3.0;
-        for (section, label) in tabs {
+        let total_w = (ui.available_width() - 6.0).max(120.0);
+        for (section, label, frac) in tabs {
+            let tab_w = total_w * frac;
             let selected = app.sidebar_section == section;
             let fill = if selected {
                 palette.bg_surface
@@ -70,7 +71,7 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut AppController, palette: ThemePalett
             let resp = ui
                 .add_sized(
                     vec2(tab_w, 26.0),
-                    egui::Button::new(RichText::new(label).size(12.0).color(text_col))
+                    egui::Button::new(RichText::new(label).size(11.0).color(text_col))
                         .fill(fill)
                         .stroke(stroke)
                         .corner_radius(CornerRadius::same(5)),
@@ -169,6 +170,20 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut AppController, palette: ThemePalett
                     name: String::new(),
                 });
             }
+        } else if app.sidebar_section == SidebarSection::Flows
+            && icons::button(
+                ui,
+                Icon::Plus,
+                26.0,
+                palette.text_primary,
+                palette.bg_hover,
+                "New Flow",
+            )
+            .clicked()
+        {
+            app.create_dialog = Some(CreateDialog::Flow {
+                name: String::new(),
+            });
         } else if app.sidebar_section == SidebarSection::Environments
             && icons::button(
                 ui,
@@ -236,8 +251,239 @@ pub fn render_sidebar(ui: &mut Ui, app: &mut AppController, palette: ThemePalett
 
     match app.sidebar_section {
         SidebarSection::Collections => render_collections_tree(ui, app, palette),
+        SidebarSection::Flows => render_flows_list(ui, app, palette),
         SidebarSection::Environments => render_environments_list(ui, app, palette),
         SidebarSection::History => render_history_list(ui, app, palette),
+    }
+}
+
+fn render_flows_list(ui: &mut Ui, app: &mut AppController, palette: ThemePalette) {
+    let filter = app.sidebar_search.trim().to_ascii_lowercase();
+    let flows_snapshot = app.flow_ws.flows.clone();
+    let active_flow_id = app.flow_ws.active_flow_id.clone();
+    let statuses = app.flow_ws.latest_statuses.clone();
+
+    let mut select_id: Option<String> = None;
+    let mut run_id: Option<String> = None;
+    let mut rename_target: Option<RenameTarget> = None;
+    let mut duplicate_id: Option<String> = None;
+    let mut export_id: Option<String> = None;
+    let mut delete_target: Option<ConfirmDeleteTarget> = None;
+    let mut create_new = false;
+    let mut create_sample = false;
+    let mut import_flow = false;
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("{} flow(s)", flows_snapshot.len()))
+                .size(10.5)
+                .color(palette.text_muted),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .small_button(RichText::new("Import").size(10.5).color(palette.text_muted))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                import_flow = true;
+            }
+            if ui
+                .small_button(
+                    RichText::new("+ New")
+                        .size(10.5)
+                        .color(palette.text_primary),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                create_new = true;
+            }
+        });
+    });
+    ui.add_space(4.0);
+
+    if flows_snapshot.is_empty() {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("No flows yet")
+                    .size(13.0)
+                    .color(palette.text_primary),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(
+                    "Compose multi-request API workflows with shared variables & assertions.",
+                )
+                .size(11.0)
+                .color(palette.text_secondary),
+            );
+            ui.add_space(10.0);
+            if ui
+                .button(RichText::new("+ New Flow").strong())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                create_new = true;
+            }
+            if ui
+                .button("Create Sample Flow")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                create_sample = true;
+            }
+        });
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("flows_sidebar_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for flow in &flows_snapshot {
+                    if !filter.is_empty()
+                        && !flow.name.to_ascii_lowercase().contains(&filter)
+                        && !flow.description.to_ascii_lowercase().contains(&filter)
+                        && !flow
+                            .tags
+                            .iter()
+                            .any(|t| t.to_ascii_lowercase().contains(&filter))
+                    {
+                        continue;
+                    }
+                    let is_selected = active_flow_id.as_deref() == Some(flow.id.as_str());
+                    let last_status = statuses.get(&flow.id).copied();
+
+                    let row_h = 34.0;
+                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), row_h),
+                        egui::Sense::click(),
+                    );
+                    let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let visual_state = match (is_selected, row_resp.hovered()) {
+                        (true, true) => RowVisualState::SelectedHovered,
+                        (true, false) => RowVisualState::Selected,
+                        (false, true) => RowVisualState::Hovered,
+                        (false, false) => RowVisualState::Normal,
+                    };
+                    let st = palette.row_style(visual_state);
+                    ui.painter()
+                        .rect_filled(row_rect, CornerRadius::same(5), st.fill);
+                    if st.stroke.width > 0.0 {
+                        ui.painter().rect_stroke(
+                            row_rect,
+                            CornerRadius::same(5),
+                            st.stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+
+                    // Status dot (semantic only when a run exists)
+                    let dot_col = match last_status {
+                        Some(s) => crate::ui::screens::flow_results::run_status_color(s, palette),
+                        None => palette.border_strong,
+                    };
+                    let dot_center = pos2(row_rect.left() + 10.0, row_rect.center().y);
+                    ui.painter().circle_filled(dot_center, 3.0, dot_col);
+
+                    let name_pos = pos2(row_rect.left() + 20.0, row_rect.center().y - 5.5);
+                    ui.painter().text(
+                        name_pos,
+                        egui::Align2::LEFT_CENTER,
+                        &flow.name,
+                        egui::FontId::proportional(12.0),
+                        st.text,
+                    );
+
+                    let meta = format!(
+                        "{} nodes{}",
+                        flow.nodes.len(),
+                        last_status
+                            .map(|s| format!(" · {}", s.label()))
+                            .unwrap_or_default()
+                    );
+                    ui.painter().text(
+                        pos2(row_rect.left() + 20.0, row_rect.center().y + 7.5),
+                        egui::Align2::LEFT_CENTER,
+                        meta,
+                        egui::FontId::proportional(10.0),
+                        st.secondary_text,
+                    );
+
+                    if row_resp.clicked() {
+                        select_id = Some(flow.id.clone());
+                    }
+
+                    row_resp.context_menu(|ui| {
+                        if ui.button("Open").clicked() {
+                            select_id = Some(flow.id.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Run Flow").clicked() {
+                            run_id = Some(flow.id.clone());
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Rename").clicked() {
+                            rename_target = Some(RenameTarget::Flow {
+                                id: flow.id.clone(),
+                                name: flow.name.clone(),
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button("Duplicate").clicked() {
+                            duplicate_id = Some(flow.id.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("Export JSON...").clicked() {
+                            export_id = Some(flow.id.clone());
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .button(RichText::new("Delete").color(palette.danger))
+                            .clicked()
+                        {
+                            delete_target = Some(ConfirmDeleteTarget::Flow {
+                                id: flow.id.clone(),
+                                name: flow.name.clone(),
+                            });
+                            ui.close_menu();
+                        }
+                    });
+                }
+            });
+    }
+
+    if create_new {
+        app.create_dialog = Some(CreateDialog::Flow {
+            name: String::new(),
+        });
+    }
+    if create_sample {
+        app.create_sample_flow();
+    }
+    if import_flow {
+        app.import_flow_from_file();
+    }
+    if let Some(id) = select_id {
+        app.select_flow(&id);
+    }
+    if let Some(id) = run_id {
+        app.select_flow(&id);
+        let ctx = ui.ctx().clone();
+        app.request_run_active_flow(None, &ctx);
+    }
+    if let Some(rt) = rename_target {
+        app.rename_target = Some(rt);
+    }
+    if let Some(id) = duplicate_id {
+        app.duplicate_flow(&id);
+    }
+    if let Some(id) = export_id {
+        app.export_flow_to_file(&id);
+    }
+    if let Some(dt) = delete_target {
+        app.confirm_delete = Some(dt);
     }
 }
 

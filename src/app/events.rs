@@ -1,4 +1,5 @@
 use crate::core::collection::CollectionTree;
+use crate::core::flow::{FlowExecutionEvent, FlowRunResult, FlowRuntimeContext};
 use crate::core::import_export::ImportBundle;
 use crate::core::response::ApiResponse;
 use crate::core::testing::{CollectionRunItemResult, CollectionRunSummary};
@@ -23,6 +24,15 @@ pub enum AppEvent {
     RunnerProgress {
         completed: usize,
         total: usize,
+    },
+    FlowProgress {
+        flow_id: String,
+        event: FlowExecutionEvent,
+    },
+    FlowRunCompleted {
+        flow_id: String,
+        result: Box<FlowRunResult>,
+        runtime_ctx: FlowRuntimeContext,
     },
     UpdateCheckCompleted {
         result: Result<UpdateCheckResult, AppError>,

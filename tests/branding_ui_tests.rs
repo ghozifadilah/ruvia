@@ -13,6 +13,10 @@ fn branding_identity_and_assets_load_cleanly() {
     assert_eq!(APP_NAME, "Ruvia");
     assert!(!EMBLEM_PNG.is_empty());
     assert!(!LOGO_PNG.is_empty());
+    assert!(EMBLEM_PNG.starts_with(b"\x89PNG"));
+    assert!(LOGO_PNG.starts_with(b"\x89PNG"));
+    assert!(Path::new("assets/banner.png").exists());
+    assert!(Path::new("assets/iconfix.png").exists());
     assert!(Path::new("assets/ruvia.ico").exists());
 
     let icon = load_window_icon().expect("Ruvia window icon must decode cleanly");

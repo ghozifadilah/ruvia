@@ -501,6 +501,11 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
         ("new_req", "New Request", "Ctrl+N"),
         ("new_col", "New Collection", "Ctrl+Shift+N"),
         ("new_folder", "New Folder", ""),
+        ("open_flows", "Open Flows Workspace", ""),
+        ("new_flow", "New Request Flow", ""),
+        ("run_flow", "Run Active Flow", "Ctrl+Enter"),
+        ("save_flow", "Save Active Flow", "Ctrl+S"),
+        ("validate_flow", "Validate Active Flow Graph", ""),
         ("send_req", "Send Request", "Ctrl+Enter"),
         ("save_req", "Save Request", "Ctrl+S"),
         ("close_tab", "Close Active Tab", "Ctrl+W"),
@@ -853,6 +858,26 @@ pub fn render_command_palette(ctx: &egui::Context, app: &mut AppController, pale
                     app.toast("Create a collection first.", ToastKind::Warning);
                 }
             }
+            "open_flows" => {
+                app.sidebar_section = crate::app::state::SidebarSection::Flows;
+            }
+            "new_flow" => {
+                app.sidebar_section = crate::app::state::SidebarSection::Flows;
+                app.create_dialog = Some(crate::app::state::CreateDialog::Flow {
+                    name: String::new(),
+                });
+            }
+            "run_flow" => {
+                app.sidebar_section = crate::app::state::SidebarSection::Flows;
+                app.request_run_active_flow(None, ctx);
+            }
+            "save_flow" => {
+                app.save_active_flow();
+            }
+            "validate_flow" => {
+                app.sidebar_section = crate::app::state::SidebarSection::Flows;
+                app.validate_active_flow();
+            }
             "send_req" => app.send_active_request(ctx),
             "save_req" => app.save_active_request(),
             "import" => app.open_import_modal(),
@@ -1137,6 +1162,9 @@ pub fn render_small_dialogs(ctx: &egui::Context, app: &mut AppController, palett
             ConfirmDeleteTarget::Environment { name, .. } => {
                 format!("Delete environment '{name}'?")
             }
+            ConfirmDeleteTarget::Flow { name, .. } => {
+                format!("Delete flow '{name}' and its run history?")
+            }
             ConfirmDeleteTarget::ClearHistory => {
                 "Clear all request history for this workspace?".to_string()
             }
@@ -1184,7 +1212,8 @@ pub fn render_small_dialogs(ctx: &egui::Context, app: &mut AppController, palett
                     crate::app::state::RenameTarget::Workspace { name, .. }
                     | crate::app::state::RenameTarget::Collection { name, .. }
                     | crate::app::state::RenameTarget::Folder { name, .. }
-                    | crate::app::state::RenameTarget::Request { name, .. } => name,
+                    | crate::app::state::RenameTarget::Request { name, .. }
+                    | crate::app::state::RenameTarget::Flow { name, .. } => name,
                 };
                 let resp = ui.add(egui::TextEdit::singleline(name_ref).desired_width(280.0));
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1218,6 +1247,7 @@ pub fn render_small_dialogs(ctx: &egui::Context, app: &mut AppController, palett
             crate::app::state::CreateDialog::Workspace { .. } => "New Workspace",
             crate::app::state::CreateDialog::Collection { .. } => "New Collection",
             crate::app::state::CreateDialog::Folder { .. } => "New Folder",
+            crate::app::state::CreateDialog::Flow { .. } => "New Request Flow",
             crate::app::state::CreateDialog::SaveRequestAs { .. } => "Save Request to Collection",
         };
         let collections_list: Vec<(String, String)> = app
@@ -1234,7 +1264,8 @@ pub fn render_small_dialogs(ctx: &egui::Context, app: &mut AppController, palett
                 match &mut dialog {
                     crate::app::state::CreateDialog::Workspace { name }
                     | crate::app::state::CreateDialog::Collection { name }
-                    | crate::app::state::CreateDialog::Folder { name, .. } => {
+                    | crate::app::state::CreateDialog::Folder { name, .. }
+                    | crate::app::state::CreateDialog::Flow { name } => {
                         ui.label("Name:");
                         let r = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
                         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

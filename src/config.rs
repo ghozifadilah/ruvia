@@ -14,28 +14,28 @@ pub const GITHUB_LATEST_RELEASE_API_URL: &str =
 /// Highlights displayed inside the post-update "What's New" dialog.
 pub const WHATS_NEW_HIGHLIGHTS: &[(&str, &str)] = &[
     (
-        "New Ruvia Mascot Illustration",
-        "Refreshed branding illustration, window icon, and empty-state artwork.",
+        "Request Flow Builder (Visual Multi-Step API Workflows)",
+        "Chain saved or custom requests on an interactive node canvas with conditional branching, assertions, variable extraction, and isolated per-run execution.",
     ),
     (
-        "Post-Update What's New Dialog",
-        "Shows release highlights automatically once after updating, and anytime from About or Ctrl+K.",
+        "Flow-Local Request & Header Overrides",
+        "Customize method, URL, headers, query params, auth, and body directly inside a Flow without modifying the original request in your Collection.",
     ),
     (
-        "In-App Self-Updater",
-        "Download, verify SHA-256 against SHA256SUMS.txt, and install & restart in one click.",
+        "1-Click Variable & Assertion Picker from API Responses",
+        "Explore responses in the interactive JSON Tree (+ Extract) or Headers tab and add variables or assertions with a single click.",
     ),
     (
-        "Body Draft Preservation",
-        "Switching between JSON, Form, Multipart, HTML, XML, Text, and Binary never discards edits.",
+        "Datasets, Iterations, Setup/Teardown & Live Debugger",
+        "Run CSV/JSON datasets with strict per-row isolation, automatic Setup/Teardown cleanup with safety guards, JSON Schema & performance assertions, and breakpoint step-debugging.",
     ),
     (
-        "Tab Close & Draggable Splitters",
-        "Fixed tab close button hit-testing and replaced fixed side panels with freely draggable clipped splitters.",
+        "Persistent Reports, Comparison & Native .ruviaflow Packages",
+        "Search and compare Flow test reports side-by-side (A vs B), and share sanitized flows safely via native .ruviaflow export/import wizards.",
     ),
     (
-        "Local STDIO MCP Server (23 Tools)",
-        "Full folder manipulation (`create_folder`, `update_folder`, `move_folder`, `delete_folder`) with granular permissions and secret redaction.",
+        "Local STDIO MCP Server (32 Tools)",
+        "Expanded with 9 Flow tools (`list_flows`, `get_flow`, `create_flow`, `update_flow`, `delete_flow`, `validate_flow`, `run_flow`, `list_flow_runs`, `get_flow_run`) and always-on secret redaction.",
     ),
 ];
 

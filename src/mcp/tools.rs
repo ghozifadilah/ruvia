@@ -20,7 +20,7 @@ impl McpToolDefinition {
     }
 }
 
-/// Complete catalog of all 23 MCP tools exposed by Ruvia.
+/// Complete catalog of all 32 MCP tools exposed by Ruvia (collections, folders, requests, environments, history, and flows).
 pub fn tool_definitions() -> Vec<McpToolDefinition> {
     let kv_item_schema = json!({
         "type": "object",
@@ -362,14 +362,144 @@ pub fn tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "cancel_execution",
-            description: "Cancel an active in-flight MCP HTTP execution by execution_id.",
+            description: "Cancel an active in-flight MCP HTTP or Flow execution by execution_id.",
             required_permission: McpPermission::Execute,
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "execution_id": { "type": "string", "description": "Execution ID returned or supplied when starting a request." }
+                    "execution_id": { "type": "string", "description": "Execution ID returned or supplied when starting a request or flow." }
                 },
                 "required": ["execution_id"]
+            }),
+        },
+        // --- Request Flow Builder Management & Execution (9 tools) ---
+        McpToolDefinition {
+            name: "list_flows",
+            description: "List all Request Flows in a workspace with node/edge counts and latest run status.",
+            required_permission: McpPermission::Read,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace_id": { "type": "string", "description": "Optional workspace UUID." }
+                }
+            }),
+        },
+        McpToolDefinition {
+            name: "get_flow",
+            description: "Get full configuration of a Request Flow (nodes, edges, assertions, settings, validation, and redacted variables).",
+            required_permission: McpPermission::Read,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow_id": { "type": "string", "description": "Flow UUID." }
+                },
+                "required": ["flow_id"]
+            }),
+        },
+        McpToolDefinition {
+            name: "create_flow",
+            description: "Create a new Request Flow in a workspace. Scaffolds Start -> End if nodes are omitted, or persists supplied nodes, edges, variables, assertions, and settings.",
+            required_permission: McpPermission::Create,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace_id": { "type": "string", "description": "Optional workspace UUID." },
+                    "name": { "type": "string", "description": "Flow name." },
+                    "description": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "nodes": { "type": "array", "description": "Optional array of FlowNode objects (Start, Request, Condition, End)." },
+                    "edges": { "type": "array", "description": "Optional array of FlowEdge objects ({id?, source_node_id, source_port, target_node_id})." },
+                    "variables": { "type": "array", "description": "Optional array of FlowVariable definitions." },
+                    "assertions": { "type": "array", "description": "Optional array of FlowAssertionRule definitions." },
+                    "settings": { "type": "object", "description": "Optional FlowExecutionSettings." }
+                },
+                "required": ["name"]
+            }),
+        },
+        McpToolDefinition {
+            name: "update_flow",
+            description: "Update an existing Request Flow's metadata, nodes, edges, variables (preserving existing secrets if redacted/omitted), assertions, or settings, and return its graph validation report.",
+            required_permission: McpPermission::Edit,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow_id": { "type": "string", "description": "Flow UUID." },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "nodes": { "type": "array" },
+                    "edges": { "type": "array" },
+                    "variables": { "type": "array" },
+                    "assertions": { "type": "array" },
+                    "settings": { "type": "object" }
+                },
+                "required": ["flow_id"]
+            }),
+        },
+        McpToolDefinition {
+            name: "delete_flow",
+            description: "Delete a Request Flow and its run history. Always requires confirmed=true.",
+            required_permission: McpPermission::Delete,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow_id": { "type": "string", "description": "Flow UUID." },
+                    "confirmed": { "type": "boolean", "description": "Must be true after explicit user confirmation." }
+                },
+                "required": ["flow_id"]
+            }),
+        },
+        McpToolDefinition {
+            name: "validate_flow",
+            description: "Validate a saved Request Flow's graph (Start/End presence, cycle detection, branches, unreachable nodes, and request references) without executing it.",
+            required_permission: McpPermission::Read,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow_id": { "type": "string", "description": "Flow UUID." }
+                },
+                "required": ["flow_id"]
+            }),
+        },
+        McpToolDefinition {
+            name: "run_flow",
+            description: "Execute a saved Request Flow sequentially with variable interpolation, output extraction, conditional branching, assertions, network guard, and secret redaction.",
+            required_permission: McpPermission::Execute,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow_id": { "type": "string", "description": "Flow UUID." },
+                    "environment_id": { "type": "string", "description": "Optional environment UUID override." },
+                    "runtime_inputs": { "type": "object", "description": "Optional key->string map of ephemeral flow runtime inputs." },
+                    "execution_id": { "type": "string", "description": "Optional caller-supplied execution ID for cancellation via cancel_execution." },
+                    "confirmed": { "type": "boolean", "description": "Set true after user confirms execution when required by policy or Production guard." }
+                },
+                "required": ["flow_id"]
+            }),
+        },
+        McpToolDefinition {
+            name: "list_flow_runs",
+            description: "List persisted execution history summaries for a Request Flow.",
+            required_permission: McpPermission::Read,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow_id": { "type": "string", "description": "Flow UUID." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                },
+                "required": ["flow_id"]
+            }),
+        },
+        McpToolDefinition {
+            name: "get_flow_run",
+            description: "Get full redacted execution details (per-node results, assertions, console, logs, runtime variables) for a persisted flow run_id.",
+            required_permission: McpPermission::Read,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "run_id": { "type": "string", "description": "Flow run UUID." }
+                },
+                "required": ["run_id"]
             }),
         },
     ]

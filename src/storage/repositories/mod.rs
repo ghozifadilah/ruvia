@@ -5,6 +5,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::core::collection::{Collection, CollectionTree, Folder, Workspace};
 use crate::core::environment::{Environment, Variable};
+use crate::core::flow::{
+    Flow, FlowAssertionRule, FlowDataset, FlowEdge, FlowExecutionSettings, FlowIterationSettings,
+    FlowLifecycleStep, FlowNode, FlowRunResult, FlowRunStatus, FlowRunSummaryRow,
+    FlowSchemaDefinition, FlowTriggerType, FlowVariable,
+};
 use crate::core::import_export::ImportBundle;
 use crate::core::request::{
     ApiRequest, AuthConfig, HttpMethod, KeyValuePair, RequestBody, RequestSettings,
@@ -1581,6 +1586,484 @@ impl Repository {
     pub fn clear_mcp_activity(&self) -> Result<(), AppError> {
         let conn = self.lock()?;
         conn.execute("DELETE FROM mcp_activity_log", [])?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Request Flows & Execution History
+    // -------------------------------------------------------------------------
+
+    fn encrypt_flow_vars(&self, vars: &[FlowVariable]) -> Result<Vec<FlowVariable>, AppError> {
+        let mut out = Vec::with_capacity(vars.len());
+        for v in vars {
+            let mut copy = v.clone();
+            if copy.is_secret && !copy.default_value.is_empty() {
+                copy.default_value = self.secrets.encrypt(&copy.default_value)?;
+            }
+            out.push(copy);
+        }
+        Ok(out)
+    }
+
+    fn decrypt_flow_vars(&self, vars: Vec<FlowVariable>) -> Result<Vec<FlowVariable>, AppError> {
+        let mut out = Vec::with_capacity(vars.len());
+        for mut v in vars {
+            if v.is_secret && !v.default_value.is_empty() {
+                v.default_value = self.secrets.decrypt(&v.default_value)?;
+            }
+            out.push(v);
+        }
+        Ok(out)
+    }
+
+    pub fn list_flows(&self, workspace_id: &str) -> Result<Vec<Flow>, AppError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, name, description, tags_json, graph_json,
+                    variables_json, assertions_json, settings_json, part2_json, created_at, updated_at
+             FROM flows WHERE workspace_id = ?1 ORDER BY updated_at DESC, name ASC",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+            ))
+        })?;
+        let raw_rows: Vec<_> = rows.collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        drop(conn);
+
+        let mut flows = Vec::with_capacity(raw_rows.len());
+        for (
+            id,
+            ws_id,
+            name,
+            description,
+            tags_json,
+            graph_json,
+            variables_json,
+            assertions_json,
+            settings_json,
+            part2_json,
+            created_at,
+            updated_at,
+        ) in raw_rows
+        {
+            flows.push(self.decode_flow_row(
+                id,
+                ws_id,
+                name,
+                description,
+                &tags_json,
+                &graph_json,
+                &variables_json,
+                &assertions_json,
+                &settings_json,
+                &part2_json,
+                &created_at,
+                &updated_at,
+            )?);
+        }
+        Ok(flows)
+    }
+
+    pub fn get_flow(&self, flow_id: &str) -> Result<Option<Flow>, AppError> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                "SELECT id, workspace_id, name, description, tags_json, graph_json,
+                        variables_json, assertions_json, settings_json, part2_json, created_at, updated_at
+                 FROM flows WHERE id = ?1",
+                params![flow_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                    ))
+                },
+            )
+            .optional()?;
+        drop(conn);
+        match row {
+            Some((
+                id,
+                ws_id,
+                name,
+                description,
+                tags_json,
+                graph_json,
+                variables_json,
+                assertions_json,
+                settings_json,
+                part2_json,
+                created_at,
+                updated_at,
+            )) => Ok(Some(self.decode_flow_row(
+                id,
+                ws_id,
+                name,
+                description,
+                &tags_json,
+                &graph_json,
+                &variables_json,
+                &assertions_json,
+                &settings_json,
+                &part2_json,
+                &created_at,
+                &updated_at,
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_flow_row(
+        &self,
+        id: String,
+        workspace_id: String,
+        name: String,
+        description: String,
+        tags_json: &str,
+        graph_json: &str,
+        variables_json: &str,
+        assertions_json: &str,
+        settings_json: &str,
+        part2_json: &str,
+        created_at: &str,
+        updated_at: &str,
+    ) -> Result<Flow, AppError> {
+        #[derive(serde::Deserialize, Default)]
+        struct GraphBlob {
+            #[serde(default)]
+            nodes: Vec<FlowNode>,
+            #[serde(default)]
+            edges: Vec<FlowEdge>,
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct Part2Blob {
+            #[serde(default)]
+            schemas: Vec<FlowSchemaDefinition>,
+            #[serde(default)]
+            setup_steps: Vec<FlowLifecycleStep>,
+            #[serde(default)]
+            teardown_steps: Vec<FlowLifecycleStep>,
+            #[serde(default)]
+            dataset: FlowDataset,
+            #[serde(default)]
+            iteration_settings: FlowIterationSettings,
+        }
+        let tags: Vec<String> = serde_json::from_str(tags_json).unwrap_or_default();
+        let graph: GraphBlob = serde_json::from_str(graph_json).unwrap_or_default();
+        let raw_vars: Vec<FlowVariable> = serde_json::from_str(variables_json).unwrap_or_default();
+        let variables = self.decrypt_flow_vars(raw_vars)?;
+        let assertions: Vec<FlowAssertionRule> =
+            serde_json::from_str(assertions_json).unwrap_or_default();
+        let settings: FlowExecutionSettings =
+            serde_json::from_str(settings_json).unwrap_or_default();
+        let part2: Part2Blob = serde_json::from_str(part2_json).unwrap_or_default();
+        Ok(Flow {
+            id,
+            workspace_id,
+            name,
+            description,
+            tags,
+            nodes: graph.nodes,
+            edges: graph.edges,
+            variables,
+            assertions,
+            settings,
+            schemas: part2.schemas,
+            setup_steps: part2.setup_steps,
+            teardown_steps: part2.teardown_steps,
+            dataset: part2.dataset,
+            iteration_settings: part2.iteration_settings,
+            created_at: Self::parse_dt(created_at),
+            updated_at: Self::parse_dt(updated_at),
+        })
+    }
+
+    pub fn upsert_flow(&self, flow: &Flow) -> Result<(), AppError> {
+        #[derive(serde::Serialize)]
+        struct GraphBlob<'a> {
+            nodes: &'a [FlowNode],
+            edges: &'a [FlowEdge],
+        }
+        #[derive(serde::Serialize)]
+        struct Part2Blob<'a> {
+            schemas: &'a [FlowSchemaDefinition],
+            setup_steps: &'a [FlowLifecycleStep],
+            teardown_steps: &'a [FlowLifecycleStep],
+            dataset: &'a FlowDataset,
+            iteration_settings: &'a FlowIterationSettings,
+        }
+        let tags_json = serde_json::to_string(&flow.tags)?;
+        let graph_json = serde_json::to_string(&GraphBlob {
+            nodes: &flow.nodes,
+            edges: &flow.edges,
+        })?;
+        let encrypted_vars = self.encrypt_flow_vars(&flow.variables)?;
+        let variables_json = serde_json::to_string(&encrypted_vars)?;
+        let assertions_json = serde_json::to_string(&flow.assertions)?;
+        let settings_json = serde_json::to_string(&flow.settings)?;
+        let part2_json = serde_json::to_string(&Part2Blob {
+            schemas: &flow.schemas,
+            setup_steps: &flow.setup_steps,
+            teardown_steps: &flow.teardown_steps,
+            dataset: &flow.dataset,
+            iteration_settings: &flow.iteration_settings,
+        })?;
+
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO flows (
+                id, workspace_id, name, description, tags_json, graph_json,
+                variables_json, assertions_json, settings_json, part2_json, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(id) DO UPDATE SET
+                workspace_id = excluded.workspace_id,
+                name = excluded.name,
+                description = excluded.description,
+                tags_json = excluded.tags_json,
+                graph_json = excluded.graph_json,
+                variables_json = excluded.variables_json,
+                assertions_json = excluded.assertions_json,
+                settings_json = excluded.settings_json,
+                part2_json = excluded.part2_json,
+                updated_at = excluded.updated_at",
+            params![
+                flow.id,
+                flow.workspace_id,
+                flow.name,
+                flow.description,
+                tags_json,
+                graph_json,
+                variables_json,
+                assertions_json,
+                settings_json,
+                part2_json,
+                flow.created_at.to_rfc3339(),
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_flow(&self, flow_id: &str) -> Result<(), AppError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM flows WHERE id = ?1", params![flow_id])?;
+        Ok(())
+    }
+
+    /// Persist a flow run record (already secret-redacted and snapshot-bounded) and prune old runs.
+    pub fn upsert_flow_run(&self, run: &FlowRunResult) -> Result<(), AppError> {
+        let summary_json = serde_json::to_string(run)?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO flow_runs (
+                id, flow_id, workspace_id, flow_name, environment_name, trigger_type, iteration_label,
+                status, started_at, finished_at, total_duration_ms, passed_nodes,
+                failed_nodes, skipped_nodes, total_nodes, performance_failures, schema_failures,
+                business_success, summary_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             ON CONFLICT(id) DO UPDATE SET
+                trigger_type = excluded.trigger_type,
+                iteration_label = excluded.iteration_label,
+                status = excluded.status,
+                finished_at = excluded.finished_at,
+                total_duration_ms = excluded.total_duration_ms,
+                passed_nodes = excluded.passed_nodes,
+                failed_nodes = excluded.failed_nodes,
+                skipped_nodes = excluded.skipped_nodes,
+                total_nodes = excluded.total_nodes,
+                performance_failures = excluded.performance_failures,
+                schema_failures = excluded.schema_failures,
+                business_success = excluded.business_success,
+                summary_json = excluded.summary_json",
+            params![
+                run.run_id,
+                run.flow_id,
+                run.workspace_id,
+                run.flow_name,
+                run.environment_name,
+                run.trigger_type.as_db_str(),
+                run.iteration_label,
+                run.status.as_db_str(),
+                run.started_at.to_rfc3339(),
+                run.finished_at.map(|t| t.to_rfc3339()),
+                run.total_duration_ms as i64,
+                run.passed_nodes as i64,
+                run.failed_nodes as i64,
+                run.skipped_nodes as i64,
+                run.total_nodes as i64,
+                run.performance_failures as i64,
+                run.schema_failures as i64,
+                if run.business_success { 1i64 } else { 0i64 },
+                summary_json,
+            ],
+        )?;
+        // Retain at most 50 runs per flow.
+        tx.execute(
+            "DELETE FROM flow_runs
+             WHERE flow_id = ?1
+               AND id NOT IN (
+                   SELECT id FROM flow_runs WHERE flow_id = ?1 ORDER BY started_at DESC LIMIT 50
+               )",
+            params![run.flow_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Recover from an application crash or forced shutdown during a run:
+    /// mark any persisted `running` flow runs as `interrupted` (never successful).
+    pub fn mark_interrupted_flow_runs(&self) -> Result<usize, AppError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock()?;
+        let mut stmt =
+            conn.prepare("SELECT id, summary_json FROM flow_runs WHERE status = 'running'")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut updated = 0usize;
+        for (id, summary_json) in rows {
+            let patched_json = match serde_json::from_str::<FlowRunResult>(&summary_json) {
+                Ok(mut run) => {
+                    run.status = FlowRunStatus::Interrupted;
+                    run.business_success = false;
+                    run.finished_at = Some(Utc::now());
+                    run.error_summary = Some(
+                        "Run interrupted due to application shutdown before completion."
+                            .to_string(),
+                    );
+                    serde_json::to_string(&run).unwrap_or(summary_json)
+                }
+                Err(_) => summary_json,
+            };
+            conn.execute(
+                "UPDATE flow_runs
+                 SET status = 'interrupted', finished_at = ?2, business_success = 0, summary_json = ?3
+                 WHERE id = ?1",
+                params![id, now, patched_json],
+            )?;
+            updated += 1;
+        }
+        Ok(updated)
+    }
+
+    pub fn list_flow_runs(
+        &self,
+        flow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<FlowRunSummaryRow>, AppError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, flow_id, flow_name, environment_name, trigger_type, iteration_label,
+                    status, started_at, finished_at, total_duration_ms, passed_nodes,
+                    failed_nodes, skipped_nodes, total_nodes, performance_failures,
+                    schema_failures, business_success
+             FROM flow_runs WHERE flow_id = ?1 ORDER BY started_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![flow_id, limit as i64], |r| {
+            let fin: Option<String> = r.get(8)?;
+            Ok(FlowRunSummaryRow {
+                run_id: r.get(0)?,
+                flow_id: r.get(1)?,
+                flow_name: r.get(2)?,
+                environment_name: r.get(3)?,
+                trigger_type: FlowTriggerType::from_db_str(&r.get::<_, String>(4)?),
+                iteration_label: r.get(5)?,
+                status: FlowRunStatus::from_db_str(&r.get::<_, String>(6)?),
+                started_at: Self::parse_dt(&r.get::<_, String>(7)?),
+                finished_at: fin.as_deref().map(Self::parse_dt),
+                total_duration_ms: r.get::<_, i64>(9)?.max(0) as u64,
+                passed_nodes: r.get::<_, i64>(10)?.max(0) as usize,
+                failed_nodes: r.get::<_, i64>(11)?.max(0) as usize,
+                skipped_nodes: r.get::<_, i64>(12)?.max(0) as usize,
+                total_nodes: r.get::<_, i64>(13)?.max(0) as usize,
+                performance_failures: r.get::<_, i64>(14)?.max(0) as usize,
+                schema_failures: r.get::<_, i64>(15)?.max(0) as usize,
+                business_success: r.get::<_, i64>(16)? != 0,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn latest_flow_run_statuses(
+        &self,
+        workspace_id: &str,
+    ) -> Result<std::collections::HashMap<String, FlowRunStatus>, AppError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.flow_id, r.status
+             FROM flow_runs r
+             INNER JOIN (
+                 SELECT flow_id, MAX(started_at) AS max_started
+                 FROM flow_runs
+                 WHERE workspace_id = ?1
+                 GROUP BY flow_id
+             ) latest ON r.flow_id = latest.flow_id AND r.started_at = latest.max_started",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                FlowRunStatus::from_db_str(&r.get::<_, String>(1)?),
+            ))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for pair in rows {
+            let (fid, st) = pair?;
+            map.insert(fid, st);
+        }
+        Ok(map)
+    }
+
+    pub fn get_flow_run(&self, run_id: &str) -> Result<Option<FlowRunResult>, AppError> {
+        let conn = self.lock()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT summary_json FROM flow_runs WHERE id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json) => Ok(serde_json::from_str(&json).ok()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn delete_flow_run(&self, run_id: &str) -> Result<(), AppError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM flow_runs WHERE id = ?1", params![run_id])?;
+        Ok(())
+    }
+
+    pub fn delete_flow_runs(&self, flow_id: &str) -> Result<(), AppError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM flow_runs WHERE flow_id = ?1", params![flow_id])?;
         Ok(())
     }
 }

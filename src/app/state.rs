@@ -33,6 +33,7 @@ pub enum UpdateStatus {
 pub enum SidebarSection {
     #[default]
     Collections,
+    Flows,
     Environments,
     History,
 }
@@ -507,6 +508,7 @@ pub enum ConfirmDeleteTarget {
     Folder { id: String, name: String },
     Request { id: String, name: String },
     Environment { id: String, name: String },
+    Flow { id: String, name: String },
     ClearHistory,
 }
 
@@ -516,6 +518,7 @@ pub enum RenameTarget {
     Collection { id: String, name: String },
     Folder { id: String, name: String },
     Request { id: String, name: String },
+    Flow { id: String, name: String },
 }
 
 #[derive(Debug, Clone)]
@@ -529,6 +532,9 @@ pub enum CreateDialog {
     Folder {
         collection_id: String,
         parent_folder_id: Option<String>,
+        name: String,
+    },
+    Flow {
         name: String,
     },
     SaveRequestAs {
